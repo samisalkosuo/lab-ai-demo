@@ -1,0 +1,41 @@
+// Login page layout. Colours and spacing come from Carbon CSS custom properties.
+
+.page {
+  display: flex;
+  min-height: 100vh;
+  align-items: center;
+  justify-content: center;
+  background: var(--cds-background);
+  padding: var(--cds-spacing-05);
+}
+
+.languageSwitcher {
+  position: absolute;
+  top: var(--cds-spacing-05);
+  right: var(--cds-spacing-05);
+}
+
+.tile {
+  width: 100%;
+  max-width: 24rem;
+}
+
+.heading {
+  margin-bottom: var(--cds-spacing-03);
+}
+
+.description {
+  font-size: 0.875rem;
+  color: var(--cds-text-secondary);
+  margin-bottom: var(--cds-spacing-06);
+}
+
+.form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--cds-spacing-05);
+}
+
+.submitButton {
+  margin-top: var(--cds-spacing-02);
+}

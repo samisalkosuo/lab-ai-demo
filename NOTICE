@@ -1,0 +1,11 @@
+lab-ai-demo
+Copyright 2026 Sami Salkosuo
+
+This product is not an official IBM product and is not supported or endorsed
+by IBM. IBM, Db2, watsonx and Red Hat are trademarks of their respective owners.
+
+This product orchestrates third-party software that is not part of this
+repository and is distributed under its own license terms, for example
+IBM Db2 Community Edition, Docling, Ollama, Speaches and OpenLDAP container
+images, the IBM Db2 JDBC driver (downloaded from Maven Central at build time),
+and the npm packages listed in ui/package.json.

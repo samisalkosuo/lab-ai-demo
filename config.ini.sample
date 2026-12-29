@@ -1,0 +1,177 @@
+# =============================================================================
+# AI Demo container configuration — SAMPLE FILE
+# =============================================================================
+# Usage:
+#   1. Copy this file to config.ini:
+#        cp config.ini.sample config.ini          (Linux/macOS)
+#        copy config.ini.sample config.ini         (Windows)
+#   2. Edit config.ini and fill in your own values (API keys, passwords, URLs).
+#   3. config.ini is git-ignored — it will never be committed or overwritten
+#      by a git pull.  Pull new code freely; your local config is safe.
+#
+# This sample file is the only config file tracked by git.  It contains
+# every supported key (including secrets) with placeholder values.
+#
+# =============================================================================
+# How aidemo.py reads configuration
+# =============================================================================
+# aidemo.py reads config.ini only.  There is no secondary "local" override
+# file — put all your settings, including secrets, directly in config.ini.
+#
+# [DEFAULT] values are inherited by every section.
+# Any key starting with ENV_ is passed to the container as -e VAR=value.
+# PORTS and VOLUMES are comma-separated lists.
+# BUILD_CONTEXT marks a container as locally buildable (path relative to repo root).
+# =============================================================================
+
+[DEFAULT]
+NETWORK=lab
+ENGINE=podman
+
+# =============================================================================
+# Db2 Community Edition — vector and metadata database
+# =============================================================================
+[db2]
+IMAGE=icr.io/db2_community/db2:latest
+CONTAINER_NAME=db2server
+PORTS=50000:50000
+VOLUMES=db2data:/database
+PRIVILEGED=true
+ENV_LICENSE=accept
+ENV_DB2INST1_PASSWORD=<db2-instance-password>
+ENV_DBNAME=ragdb
+ENV_ARCHIVE_LOGS=false
+ENV_AUTOCONFIG=false
+
+# =============================================================================
+# Ollama server — LLM and embedding engine
+# Pulled from the public registry.
+# =============================================================================
+[ollama]
+IMAGE=docker.io/kazhar/ollama-server:latest
+CONTAINER_NAME=ollama-server
+PORTS=8080:8080,11434:11434
+VOLUMES=ollamaserver:/app/.ollama
+DEVICE=nvidia.com/gpu=all
+ENV_OLLAMA_MODEL_NAMES=qwen2.5:3b,qwen3-embedding:4b,qwen3-embedding:8b,embeddinggemma-2:740m,embeddinggemma-2:270m
+ENV_OLLAMA_PASSWORD=<ollama-server-password>
+#ENV_OLLAMA_KEEP_ALIVE=-1
+
+# =============================================================================
+# Docling serve — document chunking and conversion
+# No dependency on Db2 or Ollama; starts in parallel with ollama.
+# =============================================================================
+[docling]
+IMAGE=quay.io/docling-project/docling-serve:v1.37.0
+#IMAGE=quay.io/docling-project/docling-serve-cu128
+CONTAINER_NAME=docling-server
+PORTS=5001:5001
+ENV_DOCLING_SERVE_ENABLE_UI=1
+
+# =============================================================================
+# Speaches server — Whisper Speech-to-Text and TTS API
+# No dependency on Db2 or Ollama; starts in parallel with docling / ollama.
+# CPU-only container.
+# =============================================================================
+[speaches]
+IMAGE=docker.io/kazhar/lab-speaches:latest
+CONTAINER_NAME=speaches-server
+PORTS=8000:8000
+
+# =============================================================================
+# OpenLDAP server — user directory and authentication service
+# =============================================================================
+[openldap]
+IMAGE=docker.io/kazhar/openldap-demo:latest
+CONTAINER_NAME=openldap-demo
+PORTS=1389:1389
+ENV_LDAP_ADMIN_PASSWORD=<ldap-admin-password>
+ENV_LDAP_GROUPS=admins,users
+ENV_LDAP_USERS_ADMINS=admin=<admin-user-password>
+ENV_LDAP_USERS_USERS=user1=<user1-password>,user2=<user2-password>,user3=<user3-password>
+
+# =============================================================================
+# Ingestion API — OpenLiberty REST service for document ingestion
+# Depends on: db2, ollama, docling, speaches
+# =============================================================================
+[ingestion]
+IMAGE=ingestion-openliberty:latest
+CONTAINER_NAME=ingestion-openliberty
+BUILD_CONTEXT=ingestion-openliberty
+PORTS=9080:9080
+ENV_DB2_HOST=db2server
+ENV_DB2_PORT=50000
+ENV_DB2_USER=db2inst1
+ENV_DB2_PASSWORD=<db2-instance-password>
+ENV_DB2_DATABASE=ragdb
+ENV_DOCLING_URL=http://docling-server:5001
+ENV_SPEACHES_URL=http://speaches-server:8000
+ENV_STORE_MEDIA_FILES=false
+# Leave empty to auto-detect installed model via GET /v1/models, or set an exact model ID:
+#ENV_SPEACHES_DEFAULT_MODEL=Systran/faster-whisper-small
+ENV_OLLAMA_URL=http://ollama-server:8080
+ENV_OLLAMA_AUTH=admin:<ollama-server-password>
+ENV_OLLAMA_EMBEDDING_MODEL=embeddinggemma-2:270m
+ENV_EMBEDDING_DIMENSION=768
+
+# =============================================================================
+# AI Demo UI — Next.js frontend
+# Depends on: ingestion
+#
+# Set ENV_LLM_PROVIDER to one of: "ollama", "watsonx", "rhai".
+# Fill in the credentials for the provider you choose.
+# =============================================================================
+[ui]
+IMAGE=aidemo-ui:latest
+CONTAINER_NAME=aidemo-ui
+BUILD_CONTEXT=ui
+PORTS=3000:3000
+ENV_INGESTION_API_URL=http://ingestion-openliberty:9080
+ENV_SPEACHES_URL=http://speaches-server:8000
+ENV_MAX_UPLOAD_SIZE_MB=500
+ENV_LLM_PROVIDER=ollama
+ENV_OLLAMA_URL=http://ollama-server:8080
+ENV_OLLAMA_AUTH=admin:<ollama-server-password>
+# --- Auth.js — secret + deployment URL
+#   AUTH_SECRET: override with a real secret generated by: openssl rand -base64 32
+#   AUTH_URL:    set to the exact URL browsers use to reach the UI, e.g.:
+#                  http://localhost:3000          (local dev / same-machine access)
+#                  http://192.168.1.10:3000       (LAN access by IP)
+#                  http://myserver.example.com:3000 (custom hostname / hosts file)
+#                Alternatively, set AUTH_TRUSTED_HOSTS to a comma-separated list
+#                of trusted hostnames when the URL varies (e.g. localhost,myserver).
+ENV_AUTH_SECRET=<generate-with-openssl-rand-base64-32>
+ENV_AUTH_URL=http://localhost:3000
+# --- watsonx.ai — set ENV_LLM_PROVIDER=watsonx and fill in to use watsonx -----
+#ENV_LLM_PROVIDER=watsonx
+ENV_WATSONX_URL=https://<region>.ml.cloud.ibm.com
+ENV_WATSONX_PROJECT_ID=<your-watsonx-project-id>
+ENV_WATSONX_API_KEY=<your-ibm-cloud-api-key>
+ENV_WATSONX_MODEL_ID=mistralai/mistral-small-3-1-24b-instruct-2503
+# --- Red Hat AI Inference (RHAI)
+#   Set ENV_LLM_PROVIDER=rhai to use this provider.
+#   RHAI_ENDPOINT takes precedence; if omitted it is derived from RHAI_PROJECT_ID.
+#ENV_LLM_PROVIDER=rhai
+ENV_RHAI_API_KEY=<your-rhai-api-key>
+ENV_RHAI_PROJECT_ID=<your-rhai-project-id>
+ENV_RHAI_ENDPOINT=https://<region>.rhai.ibm.com/v1/projects/<your-rhai-project-id>/inference
+# --- LLM Context Budget ---------------------------------------------------------
+# These variables control how much content is sent to the LLM for each operation.
+# 0 = unlimited (use all available content). Tune lower for small local models.
+#
+# Metadata extraction (used when ingesting documents into custom Knowledge Bases):
+#   MAX_CHUNKS: how many document chunks to include (0 = all chunks).
+#   MAX_CHARS:  hard character cap on the assembled text (0 = no cap).
+#   Default of 8000 chars covers ~3-5 typical document chunks.
+ENV_LLM_EXTRACT_MAX_CHUNKS=0
+ENV_LLM_EXTRACT_MAX_CHARS=8000
+#
+# Translation: max characters of a document sent for translation (0 = no limit).
+ENV_LLM_TRANSLATE_MAX_CHARS=100000
+#
+# RAG chat retrieval and answer length:
+ENV_LLM_RAG_TOP_K_DEFAULT=10
+ENV_LLM_RAG_TOP_K_MAX=20
+ENV_LLM_RAG_ANALYZE_MAX_DOCS=50
+ENV_LLM_RAG_ANSWER_MAX_TOKENS=1024
+ENV_LLM_RAG_ANALYZE_MAX_TOKENS=2500

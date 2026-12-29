@@ -1,0 +1,186 @@
+// Standalone Translate tool page styles using Carbon tokens.
+
+.page {
+  display: flex;
+  flex-direction: column;
+  min-block-size: calc(100vh - 3rem);
+}
+
+.header {
+  flex-shrink: 0;
+  padding: 1.5rem 1.5rem 1rem;
+  border-block-end: 1px solid var(--cds-border-subtle);
+
+  // Page title. Carbon's type classes are not in the pre-built carbon.css, so the
+  // size is set here (Carbon productive-heading-05).
+  h1 {
+    margin: 0;
+    font-size: 2rem;
+    font-weight: 400;
+    line-height: 2.5rem;
+    color: var(--cds-text-primary);
+  }
+}
+
+.description {
+  margin-block: 0.25rem 0;
+  font-size: 0.875rem;
+  line-height: 1.25rem;
+  color: var(--cds-text-secondary);
+}
+
+.controlsBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  padding: 0.75rem 1.5rem;
+  background: var(--cds-layer-01);
+  border-block-end: 1px solid var(--cds-border-subtle);
+}
+
+.languageSelectors {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.selectWrapper {
+  min-inline-size: 10rem;
+
+  :global(.cds--select-input) {
+    background: var(--cds-field);
+  }
+}
+
+.actionButtons {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+// Side-by-side input and output panes
+.panes {
+  display: flex;
+  flex: 1;
+  min-block-size: 0;
+  gap: 1rem;
+  padding: 1rem 1.5rem;
+}
+
+@media (max-width: 65.98rem) {
+  .panes {
+    flex-direction: column;
+  }
+}
+
+.pane {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-inline-size: 0;
+  min-block-size: 24rem;
+  background: var(--cds-layer-01);
+  border: 1px solid var(--cds-border-subtle);
+}
+
+.paneHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.5rem 0.75rem;
+  border-block-end: 1px solid var(--cds-border-subtle);
+  min-block-size: 2.5rem;
+}
+
+.paneTitle {
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: var(--cds-text-primary);
+}
+
+.paneActions {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+}
+
+.charCount {
+  font-size: 0.75rem;
+  color: var(--cds-text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.inputArea {
+  display: block;
+  flex: 1;
+  inline-size: 100%;
+  min-block-size: 20rem;
+  padding: 0.75rem;
+  border: none;
+  background: transparent;
+  color: var(--cds-text-primary);
+  font-family: inherit;
+  font-size: 0.875rem;
+  line-height: 1.5;
+  resize: none;
+  outline: none;
+
+  &::placeholder {
+    color: var(--cds-text-placeholder);
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--cds-focus);
+    outline-offset: -2px;
+  }
+}
+
+.outputArea {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  inline-size: 100%;
+  min-block-size: 20rem;
+  padding: 0.75rem;
+  overflow-y: auto;
+}
+
+.outputEmpty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  flex: 1;
+  min-block-size: 16rem;
+  text-align: center;
+  color: var(--cds-text-secondary);
+  font-size: 0.875rem;
+}
+
+.loadingContainer {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  padding: 0.25rem 0;
+}
+
+.longTextNotice {
+  font-size: 0.75rem;
+  color: var(--cds-text-secondary);
+}
+
+.errorContainer {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding: 0.25rem 0;
+
+  :global(.cds--inline-notification) {
+    max-inline-size: 100%;
+  }
+}

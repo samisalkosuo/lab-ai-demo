@@ -1,0 +1,509 @@
+// Explore Document page. Colours and spacing come from Carbon tokens.
+
+.page {
+  display: flex;
+  flex-direction: column;
+  min-block-size: calc(100vh - 3rem);
+}
+
+.header {
+  flex-shrink: 0;
+  padding: 1.5rem 1.5rem 1rem;
+  border-block-end: 1px solid var(--cds-border-subtle);
+
+  // Page title. Carbon's type classes (cds--productive-heading-*) are not in the
+  // pre-built carbon.css, so the sizes are set here (Carbon productive-heading-05).
+  h1 {
+    margin: 0;
+    font-size: 2rem;
+    font-weight: 400;
+    line-height: 2.5rem;
+    color: var(--cds-text-primary);
+  }
+}
+
+.description {
+  margin-block: 0.25rem 0;
+  font-size: 0.875rem;
+  line-height: 1.25rem;
+  color: var(--cds-text-secondary);
+}
+
+// Two panes: document on the left (grows), chat on the right (fixed width).
+.body {
+  display: flex;
+  flex: 1;
+  min-block-size: 0;
+  gap: 1rem;
+  padding: 1rem 1.5rem;
+}
+
+.documentPane {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 1.5rem;
+  min-inline-size: 0;
+}
+
+// Fixed height and sticky, so a long conversation scrolls inside the pane instead of
+// stretching the page.
+.chatPane {
+  display: flex;
+  flex: 0 0 26rem;
+  flex-direction: column;
+  align-self: flex-start;
+  position: sticky;
+  inset-block-start: 4rem;
+  block-size: calc(100vh - 6rem);
+  min-inline-size: 0;
+  min-block-size: 24rem;
+  background: var(--cds-layer-01);
+  border: 1px solid var(--cds-border-subtle);
+}
+
+// Stack the panes on small screens.
+@media (max-width: 65.98rem) {
+  .body {
+    flex-direction: column;
+  }
+
+  .chatPane {
+    flex: 0 0 auto;
+    align-self: stretch;
+    position: static;
+    block-size: 32rem;
+  }
+}
+
+// Section heading (Carbon productive-heading-03).
+.sectionHeading {
+  margin-block: 0 0.75rem;
+  font-size: 1.25rem;
+  font-weight: 400;
+  line-height: 1.75rem;
+  color: var(--cds-text-primary);
+}
+
+// --- Drop zone ---------------------------------------------------------
+
+.dropZone {
+  display: flex;
+  flex-direction: column;
+
+  // Carbon limits the browse label to 20rem; let the drop zone fill the pane and
+  // centre its label inside the dashed border.
+  :global(.cds--file-browse-btn) {
+    display: block;
+    max-inline-size: none;
+  }
+
+  :global(.cds--file__drop-container) {
+    align-items: center;
+    justify-content: center;
+    min-block-size: 10rem;
+    padding: 2rem 1.5rem;
+    text-align: center;
+  }
+}
+
+.dropZoneProgress {
+  margin-block-start: 0.75rem;
+  padding: 0.75rem;
+  background: var(--cds-layer-01);
+  border: 1px solid var(--cds-border-subtle);
+}
+
+.dropZoneError {
+  margin-block-start: 0.75rem;
+
+  :global(.cds--inline-notification) {
+    max-inline-size: 100%;
+  }
+}
+
+.dropZoneHint {
+  margin-block: 0.5rem 0;
+  font-size: 0.875rem;
+  line-height: 1.25rem;
+  color: var(--cds-text-secondary);
+}
+
+// --- Recent documents --------------------------------------------------
+
+.recent {
+  display: flex;
+  flex-direction: column;
+}
+
+.recentLoading {
+  padding: 1rem;
+  background: var(--cds-layer-01);
+  border: 1px solid var(--cds-border-subtle);
+}
+
+.emptyBox {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.75rem;
+  padding: 2rem 1rem;
+  text-align: center;
+  color: var(--cds-text-secondary);
+  background: var(--cds-layer-01);
+  border: 1px dashed var(--cds-border-strong-01);
+
+  svg {
+    opacity: 0.4;
+  }
+}
+
+.recentList {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.recentItem {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.75rem 1rem;
+  background: var(--cds-layer-01);
+  border: 1px solid var(--cds-border-subtle);
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+
+  &:hover {
+    background: var(--cds-layer-hover-01);
+    border-color: var(--cds-border-subtle-01);
+  }
+}
+
+.recentItemMain {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 0.75rem;
+  min-inline-size: 0;
+  cursor: pointer;
+  outline: none;
+
+  &:focus-visible {
+    outline: 2px solid var(--cds-focus);
+    outline-offset: 2px;
+  }
+}
+
+.recentItemIcon {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  color: var(--cds-icon-secondary);
+}
+
+.recentItemDetails {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 0.25rem;
+  min-inline-size: 0;
+}
+
+.recentItemHeader {
+  display: flex;
+  align-items: center;
+}
+
+.recentItemTitle {
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: var(--cds-text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.recentItemMeta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.recentMetaText {
+  font-size: 0.75rem;
+  color: var(--cds-text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.recentMetaDate {
+  font-size: 0.75rem;
+  color: var(--cds-text-helper);
+  margin-inline-start: auto;
+}
+
+.recentItemActions {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+}
+
+// --- Document View -----------------------------------------------------
+
+.documentView {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 0.75rem;
+  min-inline-size: 0;
+}
+
+.documentViewHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.75rem 1rem;
+  background: var(--cds-layer-01);
+  border: 1px solid var(--cds-border-subtle);
+}
+
+.documentViewInfo {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 0.25rem;
+  min-inline-size: 0;
+}
+
+.documentViewTitle {
+  margin: 0;
+  font-size: 1.25rem;
+  font-weight: 400;
+  line-height: 1.75rem;
+  color: var(--cds-text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.documentViewMeta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.documentTabs {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-inline-size: 0;
+}
+
+.tabListRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  border-block-end: 1px solid var(--cds-border-subtle);
+
+  :global(.cds--tab--list) {
+    border-block-end: none;
+  }
+}
+
+.addTranslationWrapper {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  margin-inline-start: auto;
+  padding-inline-end: 0.25rem;
+}
+
+.translateIcon {
+  color: var(--cds-icon-secondary);
+  flex-shrink: 0;
+}
+
+.translationTabHeader {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+}
+
+.tabCloseButton {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0.125rem;
+  background: transparent;
+  border: none;
+  border-radius: 0.125rem;
+  color: var(--cds-icon-secondary);
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease;
+
+  &:hover {
+    background-color: var(--cds-layer-hover-01);
+    color: var(--cds-icon-primary);
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--cds-focus);
+    outline-offset: 1px;
+  }
+}
+
+.tabPanel {
+  padding-block-start: 0.75rem;
+}
+
+.contentTabContainer {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.contentToolbar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.25rem;
+  padding: 0.5rem 0.75rem;
+  background: var(--cds-layer-01);
+  border: 1px solid var(--cds-border-subtle);
+  border-radius: 0.25rem;
+}
+
+.contentBody {
+  min-block-size: 60vh;
+  max-block-size: calc(100vh - 18rem);
+  overflow-y: auto;
+  padding: 1.5rem;
+  background: var(--cds-layer-01);
+  border: 1px solid var(--cds-border-subtle);
+  border-radius: 0.25rem;
+}
+
+.contentSkeleton {
+  padding: 0.75rem;
+}
+
+.contentError {
+  font-size: 0.875rem;
+  color: var(--cds-support-error);
+}
+
+.translationProgressArea {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.translationProgressHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.translationErrorArea {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.75rem;
+  padding: 0.25rem 0;
+}
+
+.markdownRender {
+  font-size: 0.875rem;
+  line-height: 1.6;
+  color: var(--cds-text-primary);
+}
+
+// Briefly marks the place in the Content tab that a chat source points to.
+.sourceFlash {
+  animation: sourceFlash 2s ease-out;
+}
+
+@keyframes sourceFlash {
+  from {
+    background-color: var(--cds-highlight);
+  }
+
+  to {
+    background-color: transparent;
+  }
+}
+
+// --- Chat panel --------------------------------------------------------
+
+.chatHeader {
+  flex-shrink: 0;
+  padding: 0.75rem 1rem;
+  background: var(--cds-layer-02);
+  border-block-end: 1px solid var(--cds-border-subtle);
+
+  h2 {
+    margin: 0;
+    font-size: 1.25rem;
+    font-weight: 400;
+    line-height: 1.75rem;
+    color: var(--cds-text-primary);
+  }
+}
+
+// Holds the shared chat view; it fills the pane below the header.
+.chatBody {
+  flex: 1;
+  min-block-size: 0;
+}
+
+.chatMessages {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  justify-content: center;
+  padding: 1rem;
+  overflow-y: auto;
+}
+
+.chatEmpty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.75rem;
+  text-align: center;
+  color: var(--cds-text-secondary);
+
+  svg {
+    opacity: 0.4;
+  }
+
+  p {
+    margin: 0;
+    font-size: 0.875rem;
+    line-height: 1.25rem;
+  }
+}
+
+.chatInputBar {
+  display: flex;
+  flex-shrink: 0;
+  align-items: flex-end;
+  gap: 0.5rem;
+  padding: 0.75rem 1rem;
+  border-block-start: 1px solid var(--cds-border-subtle);
+}
+
+.chatInput {
+  flex: 1;
+}

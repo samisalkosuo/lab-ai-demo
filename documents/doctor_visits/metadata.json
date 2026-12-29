@@ -1,0 +1,112 @@
+[
+  {
+    "document": "doctor_visits_deepseek_en-34de6fc4e65fe4dcb50bc59eca824d45.md",
+    "document_type": "doctor_visit",
+    "visit_date": "2024-12-16",
+    "location": "Nivala",
+    "patient_age": 90,
+    "patient_gender": "male",
+    "severity_level": null,
+    "title": "Nivala - 2024-12-16",
+    "summary": "A 90-year-old male patient presented with chest pain, palpitations, and fatigue. Upon examination, he had edema, reduced venous return, and a palpable thrill. The primary diagnosis considered is angina pectoris or possible cardiogenic arrhythmia. The patient was treated with intravenous nitroglycerine and scheduled for further ECG and blood pressure monitoring. He was advised to follow a low-sodium diet and monitor his symptoms closely."
+  },
+  {
+    "document": "doctor_visits_deepseek_en-a4d0f8f6386953ec6d0db05454421186.md",
+    "document_type": "doctor_visit",
+    "visit_date": "2024-07-03",
+    "location": "Veteli",
+    "patient_age": 59,
+    "patient_gender": "female",
+    "severity_level": null,
+    "title": "Veteli - 2024-07-03",
+    "summary": "A 59-year-old female patient presented with a sore throat and fatigue over the past week. The primary diagnosis was a mild viral respiratory infection, likely influenza or COVID-19, and she was prescribed an antihistamine and advised to rest and monitor her symptoms. Follow-up is recommended if symptoms worsen or new symptoms appear."
+  },
+  {
+    "document": "doctor_visits_deepseek_en-b36c6d27da7f1fdcb48f05aebe3f127e.md",
+    "document_type": "doctor_visit",
+    "visit_date": "2024-11-13",
+    "location": "Hattula",
+    "patient_age": 2,
+    "patient_gender": "female",
+    "severity_level": null,
+    "title": "Hattula - 2024-11-13",
+    "summary": "A two-year-old female presented with a persistent elevated heart rate and a mild rash on her face and neck. The rash appeared one week prior to the visit, coinciding with teething-related discomfort. The patient was evaluated at Hattula Clinic, where she was found to have a slightly elevated heart rate and a mild teething-related rash. The treatment plan included an oral antihistamine and fever management, with a follow-up appointment scheduled in one week."
+  },
+  {
+    "document": "doctor_visits_granite_en-23bd2185e59f2a66a2edb83b196e09e2.md",
+    "document_type": "doctor_visit",
+    "visit_date": "2024-01-21",
+    "location": "Heinola",
+    "patient_age": 49,
+    "patient_gender": "Female",
+    "severity_level": 4,
+    "title": "Heinola - 2024-01-21",
+    "summary": "The 49-year-old female patient presented with a persistent cough, shortness of breath, chest pain, and wheezing. Diagnosed with an exacerbation of chronic obstructive pulmonary disease, she was prescribed prednisolone and salbutamol inhaler, and advised to attend a pulmonary rehabilitation program."
+  },
+  {
+    "document": "doctor_visits_granite_en-97e32694e6160e3f8945c3e14d91a3e1.md",
+    "document_type": "doctor_visit",
+    "visit_date": "2023-11-29",
+    "location": "Hyvinkää",
+    "patient_age": 5,
+    "patient_gender": "Male",
+    "severity_level": 5,
+    "title": "Hyvinkää - 2023-11-29",
+    "summary": "The 5-year-old male patient presented with occasional mild wheezing for two weeks, primarily at night. The diagnosis was occasional nighttime wheezing, likely representing mild asthma or reactive airway disease. He was prescribed a short course of a low-dose inhaled corticosteroid and an albuterol inhaler, with instructions for regular use and follow-up in four weeks."
+  },
+  {
+    "document": "doctor_visits_llama_en-5f287d98b689643c38690b4a884f4ae4.md",
+    "document_type": "doctor_visit",
+    "visit_date": "2024-08-08",
+    "location": "Sonkajärvi Clinic",
+    "patient_age": 35,
+    "patient_gender": "Female",
+    "severity_level": 3,
+    "title": "Sonkajärvi Clinic - 2024-08-08",
+    "summary": "The 35-year-old female patient presented with left lower quadrant abdominal pain, nausea, and vomiting for two days. Upon examination, she exhibited tenderness in the left lower quadrant and a positive Rovsing's sign. The diagnosis of acute appendicitis was suspected, and she was admitted for observation and treatment, including antibiotics and a CT scan to confirm the diagnosis and assess for complications."
+  },
+  {
+    "document": "doctor_visits_llama_en-6f8cb5f56e4ad1360d97bdb20494bd57.md",
+    "document_type": "doctor_visit",
+    "visit_date": null,
+    "location": null,
+    "patient_age": 40,
+    "patient_gender": "Male",
+    "severity_level": 1,
+    "title": "Doctor Visit",
+    "summary": "The 40-year-old male patient presented with progressive difficulty breathing, including mild exertional dyspnea that escalated to severe, non-productive coughing and chest discomfort. His physical examination revealed bilateral wheezes and decreased lung sounds, leading to a diagnosis of acute exacerbation of chronic obstructive pulmonary disease (COPD) complicated by possible pneumonia. Treatment included oxygen therapy, antibiotics, and further evaluation with a pulmonologist."
+  },
+  {
+    "document": "doctor_visits_llama_en-cb121473d4c9cce07abfee5bd6cb7e12.md",
+    "document_type": "doctor_visit",
+    "visit_date": "2024-07-02",
+    "location": "Uurainen Clinic",
+    "patient_age": 17,
+    "patient_gender": "Female",
+    "severity_level": 4,
+    "title": "Uurainen Clinic - 2024-07-02",
+    "summary": "The 17-year-old female patient presented with worsening acne, described as painful and inflamed, on her face and back. The acne has persisted for several weeks and has worsened over time. Upon examination, the patient's skin showed numerous inflammatory lesions, including papules, pustules, and nodules, primarily on her face and back. The patient was diagnosed with moderate acne and prescribed topical retinoid gel, oral doxycycline, and antibiotic cream for treatment. Follow-up appointments were scheduled for 2 weeks and 6 weeks to assess response to treatment."
+  },
+  {
+    "document": "doctor_visits_mistral_en-1cef64438b1e3a135c257f3d9ee0764d.md",
+    "document_type": "doctor_visit",
+    "visit_date": "2024-06-02",
+    "location": "Ähtäri Health Center",
+    "patient_age": 53,
+    "patient_gender": "Male",
+    "severity_level": 1,
+    "title": "Ähtäri Health Center - 2024-06-02",
+    "summary": "The 53-year-old male patient presented with sudden onset chest pain, shortness of breath, and profuse sweating. Diagnosed with suspected acute coronary syndrome, specifically ST-segment elevation myocardial infarction, he was immediately transferred to the cardiac catheterization laboratory for urgent percutaneous coronary intervention (PCI)."
+  },
+  {
+    "document": "doctor_visits_mistral_en-638d6daef79bce62ff3cb5e83b3b0a77.md",
+    "document_type": "doctor_visit",
+    "visit_date": "2025-05-12",
+    "location": "Kauhajoki Health Center",
+    "patient_age": 88,
+    "patient_gender": "Female",
+    "severity_level": 4,
+    "title": "Kauhajoki Health Center - 2025-05-12",
+    "summary": "A 88-year-old female patient presented with recurrent dizziness and falls over the past week, progressing to multiple falls. She was diagnosed with orthostatic hypotension and advised to use midodrine hydrochloride and avoid rapid position changes."
+  }
+]

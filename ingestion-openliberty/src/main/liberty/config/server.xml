@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<server description="Document Ingestion API">
+
+    <featureManager>
+        <feature>restfulWS-3.1</feature>
+        <feature>jsonb-3.0</feature>
+        <feature>jsonp-2.1</feature>
+        <feature>cdi-4.0</feature>
+        <feature>mpConfig-3.1</feature>
+        <feature>mpOpenAPI-3.1</feature>
+        <feature>mpRestClient-3.0</feature>
+        <feature>jdbc-4.2</feature>
+    </featureManager>
+
+    <httpEndpoint id="defaultHttpEndpoint"
+                  host="*"
+                  httpPort="9080" />
+
+    <!-- Deploy the WAR at context root "/" so endpoints are at /health, /documents, /search -->
+    <webApplication id="ingestion"
+                    location="ingestion-openliberty.war"
+                    contextRoot="/" />
+
+    <!-- Db2 JDBC driver library — jar placed in /config/resources/db2/ (writable by Liberty user) -->
+    <library id="db2JccLib">
+        <fileset dir="/config/resources/db2" includes="jcc.jar"/>
+    </library>
+
+    <!-- Db2 DataSource using XA driver for connection pooling -->
+    <dataSource id="ingestionDS" jndiName="jdbc/ingestion">
+        <jdbcDriver libraryRef="db2JccLib"/>
+        <properties.db2.jcc
+            serverName="${DB2_HOST}"
+            portNumber="${DB2_PORT}"
+            databaseName="${DB2_DATABASE}"
+            user="${DB2_USER}"
+            password="${DB2_PASSWORD}"/>
+        <connectionManager minPoolSize="3" maxPoolSize="10"/>
+    </dataSource>
+
+    <!-- MicroProfile OpenAPI -->
+    <mpOpenAPI>
+        <info title="Document Ingestion API" version="1.0.0"/>
+    </mpOpenAPI>
+
+</server>

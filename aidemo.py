@@ -1,0 +1,778 @@
+#!/usr/bin/env python3
+"""
+aidemo.py — AI Demo container management CLI
+
+Commands:
+  start      <container> [...]|all  Start one or more containers
+  stop       <container> [...]|all  Stop one or more containers
+  restart    <container> [...]|all  Restart one or more containers
+  pull       <container> [...]|all  Pull container image(s) from registry
+  logs       <container> [...]|all  Tail live logs, multiplexed with [NAME] prefix
+  build      <container> [...]      Build one or more locally-defined container images
+  redeploy   <container> [...]      Build image(s), then restart the container(s)
+  status                            Show running/stopped state of all containers
+  db2-export [zipfile]              Export Db2 database to a .zip archive via running ingestion container
+  db2-import <zipfile>              Import Db2 database from a .zip archive via running ingestion container
+  db2-reset                         Drop all Db2 tables and recreate schema (WARNING: irreversible, all data deleted)
+
+Configuration is read from config.ini in the same directory as this script.
+config.ini is git-ignored so it is never overwritten by git pull.
+To create it for the first time, copy config.ini.sample and fill in your values:
+    cp config.ini.sample config.ini        (Linux/macOS)
+    copy config.ini.sample config.ini      (Windows)
+"""
+
+import argparse
+import configparser
+import json
+import os
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import zipfile
+from pathlib import Path
+
+# ---------------------------------------------------------------------------
+# Constants
+# ---------------------------------------------------------------------------
+
+SCRIPT_DIR = Path(__file__).parent.resolve()
+REPO_ROOT = SCRIPT_DIR#.parent
+CONFIG_PATH = SCRIPT_DIR / "config.ini"
+SAMPLE_CONFIG_PATH = SCRIPT_DIR / "config.ini.sample"
+
+# Startup order for "start all" / "stop all"
+START_ORDER = ["db2", "openldap", "ollama", "docling", "speaches", "ingestion", "ui"]
+
+# ---------------------------------------------------------------------------
+# Config loader
+# ---------------------------------------------------------------------------
+
+def load_config() -> dict:
+    """Parse config.ini and return a dict of container specs keyed by section name."""
+    if not CONFIG_PATH.exists():
+        print(f"ERROR: config.ini not found: {CONFIG_PATH}", file=sys.stderr)
+        print(
+            "  config.ini is git-ignored and must be created before use.\n"
+            f"  Copy the sample file and fill in your values:\n"
+            f"    cp {SAMPLE_CONFIG_PATH} {CONFIG_PATH}",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
+    cp = configparser.ConfigParser()
+    cp.read(CONFIG_PATH)
+
+    containers = {}
+    for name in cp.sections():
+        sec = cp[name]
+        # Collect ENV_ prefixed keys → list of "VAR=value" strings
+        env_vars = []
+        for key, val in sec.items():
+            if key.upper().startswith("ENV_"):
+                var_name = key[4:].upper()
+                env_vars.append(f"{var_name}={val}")
+
+        def split_csv(val):
+            return [v.strip() for v in val.split(",") if v.strip()]
+
+        containers[name] = {
+            "name": name,
+            "image": sec.get("image", ""),
+            "container_name": sec.get("container_name", name),
+            "ports": split_csv(sec.get("ports", "")),
+            "volumes": split_csv(sec.get("volumes", "")),
+            "network": sec.get("network", ""),
+            "env_vars": env_vars,
+            "privileged": sec.getboolean("privileged", fallback=False),
+            "device": sec.get("device", ""),
+            "build_context": sec.get("build_context", ""),
+            "engine": sec.get("engine", "podman"),
+        }
+    return containers
+
+
+# ---------------------------------------------------------------------------
+# Utility helpers
+# ---------------------------------------------------------------------------
+
+def engine(spec: dict) -> str:
+    return spec.get("engine", "podman")
+
+
+def run(cmd: list, **kwargs) -> subprocess.CompletedProcess:
+    """Print and run a command, streaming output to terminal."""
+    print(f"  $ {' '.join(str(c) for c in cmd)}")
+    return subprocess.run(cmd, **kwargs)
+
+
+def is_container_running(spec: dict) -> bool:
+    """Check if the container is currently running."""
+    eng = engine(spec)
+    cname = spec["container_name"]
+    res = subprocess.run(
+        [eng, "inspect", "--format", "{{.State.Running}}", cname],
+        capture_output=True,
+        text=True,
+    )
+    return res.returncode == 0 and res.stdout.strip().lower() == "true"
+
+
+def ensure_network(spec: dict):
+    eng = engine(spec)
+    network = spec["network"]
+    if not network:
+        return
+    result = subprocess.run(
+        [eng, "network", "exists", network],
+        capture_output=True,
+    )
+    if result.returncode != 0:
+        print(f"Creating network '{network}' ...")
+        subprocess.run([eng, "network", "create", network], check=True)
+
+
+def ensure_volumes(spec: dict):
+    eng = engine(spec)
+    for vol_spec in spec["volumes"]:
+        vol_name = vol_spec.split(":")[0]
+        # Only create named volumes (not host-path mounts)
+        if not (vol_name.startswith("/") or (len(vol_name) > 1 and vol_name[1] == ":")):
+            subprocess.run(
+                [eng, "volume", "create", vol_name],
+                capture_output=True,
+            )
+
+
+def build_run_cmd(spec: dict) -> list:
+    """Assemble the full podman/docker run command from a container spec."""
+    eng = engine(spec)
+    cmd = [eng, "run", "-d", "--rm"]
+
+    cmd += ["--name", spec["container_name"]]
+
+    if spec["network"]:
+        cmd += ["--network", spec["network"]]
+
+    if spec["privileged"]:
+        cmd += ["--privileged=true"]
+
+    if spec["device"]:
+        cmd += ["--device", spec["device"]]
+
+    for port in spec["ports"]:
+        cmd += ["-p", port]
+
+    for vol in spec["volumes"]:
+        cmd += ["-v", vol]
+
+    for env in spec["env_vars"]:
+        cmd += ["-e", env]
+
+    cmd.append(spec["image"])
+    return cmd
+
+
+# ---------------------------------------------------------------------------
+# Db2 readiness check
+# ---------------------------------------------------------------------------
+
+def wait_for_db2(spec: dict, timeout: int = 180):
+    """Poll TCP port until Db2 accepts connections or timeout is reached."""
+    host = "localhost"
+    port = 50000
+    # Extract mapped host port from PORTS config if present
+    for p in spec["ports"]:
+        parts = p.split(":")
+        if len(parts) == 2 and parts[1] == "50000":
+            port = int(parts[0])
+            break
+
+    print(f"Waiting for Db2 on port {port} (timeout {timeout}s) ", end="", flush=True)
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        try:
+            with socket.create_connection((host, port), timeout=2):
+                print(" ready.")
+                return True
+        except OSError:
+            print(".", end="", flush=True)
+            time.sleep(5)
+    print(" TIMEOUT.")
+    return False
+
+
+# ---------------------------------------------------------------------------
+# start / stop / restart
+# ---------------------------------------------------------------------------
+
+def cmd_start(name: str, spec: dict):
+    print(f"\n[{name}] Starting container '{spec['container_name']}' ...")
+    ensure_network(spec)
+    ensure_volumes(spec)
+    run(build_run_cmd(spec))
+
+
+def cmd_stop(name: str, spec: dict):
+    print(f"\n[{name}] Stopping container '{spec['container_name']}' ...")
+    eng = engine(spec)
+    result = subprocess.run(
+        [eng, "stop", spec["container_name"]],
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0:
+        msg = result.stderr.strip() or result.stdout.strip()
+        print(f"  (no-op or already stopped: {msg})")
+    else:
+        print(f"  stopped.")
+
+
+def cmd_restart(name: str, spec: dict):
+    cmd_stop(name, spec)
+    cmd_start(name, spec)
+
+
+def cmd_pull(name: str, spec: dict):
+    if spec.get("build_context"):
+        print(f"\n[{name}] '{name}' is built locally; skipping pull (run 'aidemo.py build {name}' instead).")
+        return
+    image = spec.get("image")
+    if not image:
+        print(f"\n[{name}] No image specified; skipping pull.")
+        return
+    print(f"\n[{name}] Pulling image '{image}' ...")
+    eng = engine(spec)
+    run([eng, "pull", image])
+
+
+def pull_all(config: dict):
+    """Pull all containers in startup order, skipping locally built ones."""
+    for name in START_ORDER:
+        if name in config:
+            cmd_pull(name, config[name])
+    for name in config:
+        if name not in START_ORDER:
+            cmd_pull(name, config[name])
+
+
+def start_all(config: dict):
+    """Start all containers in dependency order with Db2 readiness gate."""
+    # 1. Db2 first
+    if "db2" in config:
+        cmd_start("db2", config["db2"])
+        ready = wait_for_db2(config["db2"])
+        if not ready:
+            print("WARNING: Db2 did not become ready in time. Continuing anyway ...")
+
+    # 2. openldap + ollama + docling + speaches in parallel (no interdependency)
+    parallel = [n for n in ("openldap", "ollama", "docling", "speaches") if n in config]
+    if parallel:
+        threads = []
+        for n in parallel:
+            t = threading.Thread(target=cmd_start, args=(n, config[n]), daemon=True)
+            t.start()
+            threads.append(t)
+        for t in threads:
+            t.join()
+
+    # 3. ingestion
+    if "ingestion" in config:
+        cmd_start("ingestion", config["ingestion"])
+
+    # 4. ui
+    if "ui" in config:
+        cmd_start("ui", config["ui"])
+
+
+def stop_all(config: dict):
+    """Stop all containers in reverse startup order."""
+    for name in reversed(START_ORDER):
+        if name in config:
+            cmd_stop(name, config[name])
+
+
+# ---------------------------------------------------------------------------
+# status
+# ---------------------------------------------------------------------------
+
+def cmd_status(config: dict):
+    """Print a table showing running/stopped/not-found state for all containers."""
+    if not config:
+        print("No containers defined in config.")
+        return
+
+    eng = next(iter(config.values()))["engine"]
+    result = subprocess.run(
+        [eng, "ps", "-a", "--format", "json"],
+        capture_output=True,
+        text=True,
+    )
+
+    running: dict[str, str] = {}
+    if result.returncode == 0 and result.stdout.strip():
+        try:
+            data = json.loads(result.stdout)
+            # podman returns a list; docker may wrap in an object
+            if isinstance(data, dict):
+                data = data.get("containers", [])
+            for c in data:
+                cname = c.get("Names", c.get("names", ""))
+                if isinstance(cname, list):
+                    cname = cname[0] if cname else ""
+                # Strip leading slash (docker)
+                cname = cname.lstrip("/")
+                status = c.get("Status", c.get("status", c.get("State", "")))
+                running[cname] = status
+        except json.JSONDecodeError:
+            pass
+
+    statuses = {
+        name: running.get(config[name]["container_name"], "not found")
+        for name in START_ORDER
+        if name in config
+    }
+    col_name = max(max(len(n) for n in config), len("LOGICAL")) + 2
+    col_cname = max(max(len(s["container_name"]) for s in config.values()), len("CONTAINER")) + 2
+    col_status = max(max((len(st) for st in statuses.values()), default=6), len("STATUS")) + 2
+    col_ports = max(
+        max((len(", ".join(config[name].get("ports", []))) for name in START_ORDER if name in config), default=5),
+        len("PORTS"),
+    )
+    header = f"{'LOGICAL':<{col_name}}{'CONTAINER':<{col_cname}}{'STATUS':<{col_status}}PORTS"
+    print(header)
+    print("-" * (col_name + col_cname + col_status + col_ports))
+    for name in START_ORDER:
+        if name not in config:
+            continue
+        spec = config[name]
+        cname = spec["container_name"]
+        status = statuses.get(name, "not found")
+        ports = ", ".join(spec.get("ports", []))
+        print(f"{name:<{col_name}}{cname:<{col_cname}}{status:<{col_status}}{ports}")
+
+
+# ---------------------------------------------------------------------------
+# logs
+# ---------------------------------------------------------------------------
+
+def stream_logs(container_name: str, label: str, lock: threading.Lock, eng: str):
+    """Stream podman logs -f for one container, printing [label] prefixed lines."""
+    try:
+        proc = subprocess.Popen(
+            [eng, "logs", "-f", container_name],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+        )
+        for line in proc.stdout:
+            with lock:
+                print(f"[{label}] {line}", end="", flush=True)
+    except Exception as exc:
+        with lock:
+            print(f"[{label}] ERROR streaming logs: {exc}", flush=True)
+
+
+def cmd_logs(names: list, config: dict):
+    """Tail live logs from one or more containers with [NAME] prefixes."""
+    if "all" in names:
+        targets = [(n, config[n]) for n in START_ORDER if n in config]
+    else:
+        targets = []
+        for n in names:
+            if n not in config:
+                print(f"ERROR: unknown container '{n}'", file=sys.stderr)
+                sys.exit(1)
+            targets.append((n, config[n]))
+
+    if not targets:
+        print("No containers to tail.")
+        return
+
+    lock = threading.Lock()
+    threads = []
+    for logical_name, spec in targets:
+        t = threading.Thread(
+            target=stream_logs,
+            args=(spec["container_name"], logical_name, lock, engine(spec)),
+            daemon=True,
+        )
+        t.start()
+        threads.append(t)
+
+    print(f"Tailing logs for: {', '.join(n for n, _ in targets)}  (Ctrl+C to stop)\n")
+    try:
+        for t in threads:
+            t.join()
+    except KeyboardInterrupt:
+        print("\nStopped.")
+
+
+# ---------------------------------------------------------------------------
+# build
+# ---------------------------------------------------------------------------
+
+def cmd_build(name: str, config: dict):
+    """Build the container image for a locally-defined container."""
+    if name not in config:
+        print(f"ERROR: unknown container '{name}'.", file=sys.stderr)
+        print(f"Known containers: {', '.join(config.keys())}", file=sys.stderr)
+        sys.exit(1)
+
+    spec = config[name]
+
+    if not spec["build_context"]:
+        print(f"ERROR: '{name}' is not a buildable container (uses a pre-built image).")
+        sys.exit(1)
+
+    context_path = REPO_ROOT / spec["build_context"]
+    if not context_path.exists():
+        print(f"ERROR: build context path does not exist: {context_path}", file=sys.stderr)
+        sys.exit(1)
+
+    image_tag = spec["image"]
+    eng = engine(spec)
+    cmd = [eng, "build", "-t", image_tag, str(context_path)]
+    print(f"[{name}] Building image '{image_tag}' from {context_path} ...")
+    result = run(cmd)
+    if result.returncode != 0:
+        print(f"ERROR: build failed (exit {result.returncode}).", file=sys.stderr)
+        sys.exit(result.returncode)
+    print(f"[{name}] Build complete: {image_tag}")
+
+
+# ---------------------------------------------------------------------------
+# Db2 export / import
+# ---------------------------------------------------------------------------
+
+def validate_export_zip_path(zip_arg: str | None) -> Path:
+    """Validate target path for db2-export and ensure it points to a .zip file."""
+    if not zip_arg:
+        timestamp = time.strftime("%Y%m%d-%H%M%S")
+        return (Path.cwd() / f"db2-export-{timestamp}.zip").resolve()
+
+    p = Path(zip_arg).resolve()
+    if p.is_dir():
+        print(f"ERROR: Export path must include a filename with .zip extension (got directory '{zip_arg}').", file=sys.stderr)
+        sys.exit(1)
+    if p.suffix.lower() != ".zip" or p.name == ".zip":
+        print(f"ERROR: Export filename must have a .zip extension (got '{zip_arg}').", file=sys.stderr)
+        sys.exit(1)
+
+    p.parent.mkdir(parents=True, exist_ok=True)
+    return p
+
+
+def validate_import_zip_path(zip_arg: str) -> Path:
+    """Validate source path for db2-import and ensure it is an existing .zip archive."""
+    if not zip_arg:
+        print("ERROR: Missing required zipfile argument for db2-import.", file=sys.stderr)
+        sys.exit(1)
+
+    p = Path(zip_arg).resolve()
+    if not p.exists():
+        print(f"ERROR: Zip file not found: '{zip_arg}'", file=sys.stderr)
+        sys.exit(1)
+    if not p.is_file() or p.suffix.lower() != ".zip":
+        print(f"ERROR: Import target must be a .zip file (got '{zip_arg}').", file=sys.stderr)
+        sys.exit(1)
+    if not zipfile.is_zipfile(p):
+        print(f"ERROR: File '{zip_arg}' is not a valid zip archive.", file=sys.stderr)
+        sys.exit(1)
+
+    return p
+
+
+def cmd_db2_export(config: dict, zip_arg: str | None):
+    """Export Db2 data using the running ingestion container and save to a .zip archive."""
+    if "ingestion" not in config:
+        print("ERROR: 'ingestion' container is not defined in config.", file=sys.stderr)
+        sys.exit(1)
+
+    spec = config["ingestion"]
+    cname = spec["container_name"]
+    eng = engine(spec)
+
+    if not is_container_running(spec):
+        print(f"ERROR: Container '{cname}' is not running. Please start it before exporting (e.g. 'aidemo.py start ingestion' or 'aidemo.py start all').", file=sys.stderr)
+        sys.exit(1)
+
+    target_zip = validate_export_zip_path(zip_arg)
+    print(f"\n[db2-export] Target archive: {target_zip}")
+
+    # Ensure backup directory exists with proper permissions and is clean prior to export
+    subprocess.run([eng, "exec", "-u", "0", cname, "sh", "-c", "mkdir -p /backup && chmod 777 /backup && rm -rf /backup/* 2>/dev/null || true"], capture_output=True)
+
+    print(f"[db2-export] Running export inside container '{cname}' ...")
+    res = run([eng, "exec", cname, "db2-export.sh"])
+    if res.returncode != 0:
+        print(f"ERROR: db2-export script failed (exit code {res.returncode}).", file=sys.stderr)
+        sys.exit(res.returncode)
+
+    with tempfile.TemporaryDirectory() as temp_dir:
+        temp_path = Path(temp_dir)
+        print(f"[db2-export] Copying exported files from '{cname}:/backup' ...")
+        cp_res = subprocess.run([eng, "cp", f"{cname}:/backup/.", str(temp_path)], capture_output=True, text=True)
+        if cp_res.returncode != 0:
+            print(f"ERROR: Failed to copy exported files from container: {cp_res.stderr.strip()}", file=sys.stderr)
+            sys.exit(cp_res.returncode)
+
+        exported_items = list(temp_path.iterdir())
+        if not exported_items:
+            print("ERROR: No files were exported into /backup inside the container.", file=sys.stderr)
+            sys.exit(1)
+
+        print(f"[db2-export] Creating zip archive {target_zip.name} ...")
+        with zipfile.ZipFile(target_zip, "w", zipfile.ZIP_DEFLATED) as zf:
+            for root, dirs, files in os.walk(temp_path):
+                for file in files:
+                    full_file = Path(root) / file
+                    rel_path = full_file.relative_to(temp_path)
+                    zf.write(full_file, arcname=str(rel_path))
+
+    # Clean up container backup dir
+    subprocess.run([eng, "exec", "-u", "0", cname, "sh", "-c", "rm -rf /backup/* 2>/dev/null || true"], capture_output=True)
+
+    print(f"[db2-export] Export completed successfully: {target_zip} ({target_zip.stat().st_size:,} bytes)\n")
+
+
+def cmd_db2_import(config: dict, zip_arg: str):
+    """Import Db2 data from a .zip archive into the database via the running ingestion container."""
+    if "ingestion" not in config:
+        print("ERROR: 'ingestion' container is not defined in config.", file=sys.stderr)
+        sys.exit(1)
+
+    spec = config["ingestion"]
+    cname = spec["container_name"]
+    eng = engine(spec)
+
+    if not is_container_running(spec):
+        print(f"ERROR: Container '{cname}' is not running. Please start it before importing (e.g. 'aidemo.py start ingestion' or 'aidemo.py start all').", file=sys.stderr)
+        sys.exit(1)
+
+    source_zip = validate_import_zip_path(zip_arg)
+    print(f"\n[db2-import] Source archive: {source_zip}")
+
+    with tempfile.TemporaryDirectory() as temp_dir:
+        temp_path = Path(temp_dir)
+        print(f"[db2-import] Extracting {source_zip.name} ...")
+        with zipfile.ZipFile(source_zip, "r") as zf:
+            zf.extractall(temp_path)
+
+        # Clear container backup directory with write permissions
+        subprocess.run([eng, "exec", "-u", "0", cname, "sh", "-c", "mkdir -p /backup && chmod 777 /backup && rm -rf /backup/* 2>/dev/null || true"], capture_output=True)
+
+        print(f"[db2-import] Copying data to container '{cname}:/backup' ...")
+        cp_res = subprocess.run([eng, "cp", f"{str(temp_path)}/.", f"{cname}:/backup"], capture_output=True, text=True)
+        if cp_res.returncode != 0:
+            print(f"ERROR: Failed to copy import files to container: {cp_res.stderr.strip()}", file=sys.stderr)
+            sys.exit(cp_res.returncode)
+        # Ensure extracted files inside container are readable by non-root user
+        subprocess.run([eng, "exec", "-u", "0", cname, "sh", "-c", "chmod -R 777 /backup"], capture_output=True)
+
+    print(f"[db2-import] Running import inside container '{cname}' ...")
+    res = run([eng, "exec", cname, "db2-import.sh"])
+
+    # Clean up container backup dir
+    subprocess.run([eng, "exec", "-u", "0", cname, "sh", "-c", "rm -rf /backup/* 2>/dev/null || true"], capture_output=True)
+
+    if res.returncode != 0:
+        print(f"ERROR: db2-import script failed (exit code {res.returncode}).", file=sys.stderr)
+        sys.exit(res.returncode)
+
+    print(f"[db2-import] Import completed successfully from: {source_zip}\n")
+
+
+def cmd_db2_reset(config: dict):
+    """Drop all Db2 tables and recreate the schema via the running ingestion container."""
+    if "ingestion" not in config:
+        print("ERROR: 'ingestion' container is not defined in config.", file=sys.stderr)
+        sys.exit(1)
+
+    spec = config["ingestion"]
+    cname = spec["container_name"]
+    eng = engine(spec)
+
+    if not is_container_running(spec):
+        print(f"ERROR: Container '{cname}' is not running. Please start it before resetting (e.g. 'aidemo.py start ingestion' or 'aidemo.py start all').", file=sys.stderr)
+        sys.exit(1)
+
+    print(f"\n[db2-reset] WARNING: This will permanently delete ALL data in the Db2 database.")
+    print(f"[db2-reset] All tables will be dropped and recreated as empty.")
+    answer = input("[db2-reset] Are you sure? [y/N]: ").strip().lower()
+    if answer not in ("y", "yes"):
+        print("[db2-reset] Aborted.")
+        sys.exit(0)
+
+    print(f"[db2-reset] Running reset inside container '{cname}' ...")
+    res = run([eng, "exec", cname, "db2-reset.sh"])
+    if res.returncode != 0:
+        print(f"ERROR: db2-reset script failed (exit code {res.returncode}).", file=sys.stderr)
+        sys.exit(res.returncode)
+
+    print(f"[db2-reset] Schema reset completed successfully.\n")
+
+
+# ---------------------------------------------------------------------------
+# Argument parsing
+# ---------------------------------------------------------------------------
+
+def parse_args():
+    parser = argparse.ArgumentParser(
+        prog="aidemo.py",
+        description="AI Demo container management CLI",
+    )
+    sub = parser.add_subparsers(dest="command", metavar="<command>")
+    sub.required = True
+
+    # start
+    p_start = sub.add_parser("start", help="Start one or more containers (or 'all')")
+    p_start.add_argument(
+        "container",
+        nargs="+",
+        help="One or more container names, or 'all'",
+    )
+
+    # stop
+    p_stop = sub.add_parser("stop", help="Stop one or more containers (or 'all')")
+    p_stop.add_argument("container", nargs="+", help="One or more container names, or 'all'")
+
+    # restart
+    p_restart = sub.add_parser("restart", help="Restart one or more containers (or 'all')")
+    p_restart.add_argument("container", nargs="+", help="One or more container names, or 'all'")
+
+    # pull
+    p_pull = sub.add_parser("pull", help="Pull one or more container images (or 'all') from registry")
+    p_pull.add_argument("container", nargs="+", help="One or more container names, or 'all'")
+
+    # logs
+    p_logs = sub.add_parser("logs", help="Tail live logs (use 'all' for all containers)")
+    p_logs.add_argument(
+        "container",
+        nargs="+",
+        help="One or more container names, or 'all'",
+    )
+
+    # build
+    p_build = sub.add_parser("build", help="Build locally-defined container images")
+    p_build.add_argument("container", nargs="+", help="One or more container names (e.g. ingestion ui)")
+
+    # redeploy
+    p_redeploy = sub.add_parser("redeploy", help="Build image(s), then restart the container(s)")
+    p_redeploy.add_argument("container", nargs="+", help="One or more container names (e.g. ingestion ui)")
+
+    # status
+    sub.add_parser("status", help="Show running/stopped state of all containers")
+
+    # db2-export
+    p_export = sub.add_parser(
+        "db2-export",
+        help="Export Db2 database to a .zip archive via running ingestion container",
+    )
+    p_export.add_argument(
+        "zipfile",
+        nargs="?",
+        default=None,
+        help="Target .zip file path (default: db2-export-YYYYMMDD-HHMMSS.zip in current directory)",
+    )
+
+    # db2-import
+    p_import = sub.add_parser(
+        "db2-import",
+        help="Import Db2 database from a .zip archive via running ingestion container",
+    )
+    p_import.add_argument(
+        "zipfile",
+        help="Source .zip file path to import",
+    )
+
+    # db2-reset
+    sub.add_parser(
+        "db2-reset",
+        help="Drop all Db2 tables and recreate schema via running ingestion container (WARNING: irreversible)",
+    )
+
+    return parser.parse_args()
+
+
+# ---------------------------------------------------------------------------
+# Main
+# ---------------------------------------------------------------------------
+
+def validate_names(names: list, config: dict, allow_all: bool = True):
+    """Exit with an error if any name (other than 'all', if allowed) is not a known container."""
+    for n in names:
+        if not (allow_all and n == "all") and n not in config:
+            print(f"ERROR: unknown container '{n}'. Known: {', '.join(config)}", file=sys.stderr)
+            sys.exit(1)
+
+
+def main():
+    args = parse_args()
+    config = load_config()
+
+    if args.command in ("start", "stop", "restart", "pull"):
+        validate_names(args.container, config)
+    elif args.command in ("build", "redeploy"):
+        validate_names(args.container, config, allow_all=False)
+    is_all = "all" in getattr(args, "container", [])
+
+    if args.command == "start":
+        if is_all:
+            start_all(config)
+        else:
+            for name in args.container:
+                cmd_start(name, config[name])
+
+    elif args.command == "stop":
+        if is_all:
+            stop_all(config)
+        else:
+            for name in args.container:
+                cmd_stop(name, config[name])
+
+    elif args.command == "restart":
+        if is_all:
+            stop_all(config)
+            start_all(config)
+        else:
+            for name in args.container:
+                cmd_restart(name, config[name])
+
+    elif args.command == "pull":
+        if is_all:
+            pull_all(config)
+        else:
+            for name in args.container:
+                cmd_pull(name, config[name])
+
+    elif args.command == "logs":
+        cmd_logs(args.container, config)
+
+    elif args.command == "build":
+        for name in args.container:
+            cmd_build(name, config)
+
+    elif args.command == "redeploy":
+        for name in args.container:
+            cmd_build(name, config)
+            cmd_restart(name, config[name])
+
+    elif args.command == "status":
+        cmd_status(config)
+
+    elif args.command == "db2-export":
+        cmd_db2_export(config, args.zipfile)
+
+    elif args.command == "db2-import":
+        cmd_db2_import(config, args.zipfile)
+
+    elif args.command == "db2-reset":
+        cmd_db2_reset(config)
+
+
+if __name__ == "__main__":
+    main()

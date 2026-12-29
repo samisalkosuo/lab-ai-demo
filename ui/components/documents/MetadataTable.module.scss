@@ -1,0 +1,63 @@
+.card {
+  margin: 0;
+  background: var(--cds-background);
+  border: 1px solid var(--cds-border-subtle);
+  border-radius: 0.5rem;
+  overflow: hidden;
+}
+
+// Note: --cds-spacing-* custom properties are not emitted globally by the
+// pre-built app/carbon.css, so spacing uses rem values directly.
+.row {
+  display: grid;
+  grid-template-columns: 14rem minmax(0, 1fr);
+  column-gap: 2rem;
+  align-items: baseline;
+  padding: 1rem 1.5rem;
+
+  & + & {
+    border-block-start: 1px solid var(--cds-border-subtle);
+  }
+
+  @media (max-width: 42rem) {
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: 0.25rem;
+  }
+}
+
+.label {
+  margin: 0;
+  font-size: 0.875rem;
+  line-height: 1.5;
+  font-weight: 400;
+  color: var(--cds-text-secondary);
+}
+
+.value {
+  margin: 0;
+  font-size: 0.875rem;
+  line-height: 1.5;
+  color: var(--cds-text-primary);
+  overflow-wrap: anywhere;
+}
+
+.mono {
+  font-family: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.8125rem;
+}
+
+.list {
+  margin: 0;
+  padding-inline-start: 1.25rem;
+  list-style: disc;
+
+  li + li {
+    margin-block-start: 0.25rem;
+  }
+}
+
+.empty {
+  margin: 0;
+  font-size: 0.875rem;
+  color: var(--cds-text-secondary);
+}

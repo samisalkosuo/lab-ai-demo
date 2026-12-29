@@ -1,0 +1,428 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>lab-ai-demo – document intelligence and RAG on Db2 vector search</title>
+<meta name="description" content="A demo platform for document intelligence and Retrieval-Augmented Generation (RAG): IBM Db2 native vector search, Docling, Ollama embeddings, Whisper speech-to-text and a Next.js UI.">
+<meta property="og:title" content="lab-ai-demo – document intelligence and RAG on Db2 vector search">
+<meta property="og:description" content="Knowledge Bases, scoped RAG chat with citations, translation and speech-to-text on IBM Db2 native vector search.">
+<meta property="og:type" content="website">
+<meta property="og:image" content="https://samisalkosuo.github.io/lab-ai-demo/screenshots/knowledge-base-chat-light.png">
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #ffffff;
+    --surface: #f4f4f4;
+    --surface-2: #e8e8e8;
+    --text: #161616;
+    --muted: #525252;
+    --border: #c6c6c6;
+    --accent: #0f62fe;
+    --accent-text: #ffffff;
+    --code-bg: #161616;
+    --code-text: #f4f4f4;
+    --shadow: 0 2px 6px rgba(0, 0, 0, .12), 0 12px 32px rgba(0, 0, 0, .10);
+    --font: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    --mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #161616;
+      --surface: #262626;
+      --surface-2: #393939;
+      --text: #f4f4f4;
+      --muted: #a8a8a8;
+      --border: #525252;
+      --accent: #78a9ff;
+      --accent-text: #161616;
+      --code-bg: #0d0d0d;
+      --shadow: 0 2px 6px rgba(0, 0, 0, .5), 0 12px 32px rgba(0, 0, 0, .5);
+    }
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; scroll-padding-top: 4.5rem; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.6 var(--font); }
+  a { color: var(--accent); }
+  a:focus-visible, button:focus-visible, summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  code { font-family: var(--mono); font-size: .9em; background: var(--surface); padding: .1em .35em; border-radius: 4px; }
+  .wrap { max-width: 1120px; margin: 0 auto; padding: 0 1.25rem; }
+  section { padding: 4rem 0; }
+  section + section { border-top: 1px solid var(--border); }
+  h1, h2, h3 { line-height: 1.2; margin: 0; }
+  h2 { font-size: 2rem; font-weight: 400; margin-bottom: .75rem; }
+  h3 { font-size: 1.1rem; font-weight: 600; margin-bottom: .4rem; }
+  .lead { color: var(--muted); font-size: 1.15rem; max-width: 46rem; margin: 0 0 2rem; }
+
+  /* Navigation */
+  .nav { position: sticky; top: 0; z-index: 10; background: color-mix(in srgb, var(--bg) 90%, transparent); backdrop-filter: blur(8px); border-bottom: 1px solid var(--border); }
+  .nav .wrap { display: flex; align-items: center; gap: 1.25rem; height: 3.5rem; }
+  .nav .brand { font-weight: 600; color: var(--text); text-decoration: none; margin-right: auto; }
+  .nav a.link { color: var(--muted); text-decoration: none; font-size: .9rem; }
+  .nav a.link:hover { color: var(--text); }
+  @media (max-width: 760px) { .nav a.link { display: none; } }
+
+  /* Buttons */
+  .btn { display: inline-block; padding: .7rem 1.2rem; border: 1px solid var(--accent); border-radius: 4px; background: var(--accent); color: var(--accent-text); text-decoration: none; font-weight: 500; }
+  .btn:hover { filter: brightness(1.1); }
+  .btn.secondary { background: transparent; color: var(--accent); }
+  .btn.small { padding: .35rem .8rem; font-size: .9rem; }
+
+  /* Hero */
+  .hero { padding: 4.5rem 0 3rem; text-align: center; }
+  .hero h1 { font-size: clamp(2.2rem, 5vw, 3.6rem); font-weight: 300; letter-spacing: -.01em; }
+  .hero h1 strong { font-weight: 600; }
+  .hero p { color: var(--muted); font-size: 1.2rem; max-width: 44rem; margin: 1.25rem auto 2rem; }
+  .hero .actions { display: flex; gap: .75rem; justify-content: center; flex-wrap: wrap; }
+  .hero .shot { margin-top: 3rem; }
+  .badges { display: flex; flex-wrap: wrap; gap: .5rem; justify-content: center; margin-top: 1.75rem; padding: 0; list-style: none; }
+  .badges li { font-size: .8rem; background: var(--surface); border: 1px solid var(--border); border-radius: 999px; padding: .15rem .7rem; color: var(--muted); }
+
+  /* Screenshots */
+  .shot img, .gallery img { display: block; width: 100%; height: auto; border: 1px solid var(--border); border-radius: 8px; box-shadow: var(--shadow); background: var(--surface); }
+  .gallery { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2rem 1.5rem; }
+  @media (max-width: 800px) { .gallery { grid-template-columns: minmax(0, 1fr); } }
+  .gallery figure { margin: 0; min-width: 0; }
+  .gallery button { all: unset; display: block; width: 100%; cursor: zoom-in; }
+  .gallery img { aspect-ratio: 16 / 10; object-fit: cover; object-position: top; }
+  figcaption { margin-top: .75rem; color: var(--muted); font-size: .95rem; }
+  figcaption strong { color: var(--text); }
+  dialog { border: 0; padding: 0; background: transparent; max-width: 96vw; max-height: 96vh; }
+  dialog::backdrop { background: rgba(0, 0, 0, .8); }
+  dialog img { display: block; max-width: 96vw; max-height: 94vh; border-radius: 6px; cursor: zoom-out; }
+
+  /* Cards */
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 1rem; }
+  .card { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 1.25rem; }
+  .card p { margin: 0; color: var(--muted); font-size: .95rem; }
+  a.card { color: inherit; text-decoration: none; display: block; }
+  a.card:hover { border-color: var(--accent); }
+  a.card h3 { color: var(--accent); }
+
+  /* Steps */
+  .steps { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 1rem; counter-reset: step; padding: 0; list-style: none; margin: 0 0 2.5rem; }
+  .steps li { counter-increment: step; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 1.25rem; }
+  .steps li::before { content: counter(step); display: inline-grid; place-items: center; width: 1.8rem; height: 1.8rem; border-radius: 50%; background: var(--accent); color: var(--accent-text); font-weight: 600; margin-bottom: .6rem; }
+  .steps p { margin: 0; color: var(--muted); font-size: .95rem; }
+
+  /* Diagram */
+  .diagram { overflow-x: auto; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); padding: 1rem; }
+  .diagram svg { display: block; min-width: 720px; width: 100%; height: auto; font-family: var(--font); }
+  .diagram .box { fill: var(--bg); stroke: var(--border); stroke-width: 1.5; }
+  .diagram .box.main { stroke: var(--accent); stroke-width: 2; }
+  .diagram .t1 { fill: var(--text); font-size: 14px; font-weight: 600; }
+  .diagram .t2 { fill: var(--muted); font-size: 12px; }
+  .diagram .lbl { fill: var(--muted); font-size: 11px; }
+  .diagram .edge { stroke: var(--muted); stroke-width: 1.5; fill: none; }
+  .diagram marker path { fill: var(--muted); }
+  .points { margin: 1.5rem 0 0; padding-left: 1.2rem; color: var(--muted); }
+  .points li { margin-bottom: .4rem; }
+  .points strong { color: var(--text); }
+
+  /* Table */
+  .table-wrap { overflow-x: auto; }
+  table { border-collapse: collapse; width: 100%; font-size: .93rem; }
+  th, td { text-align: left; padding: .65rem .8rem; border-bottom: 1px solid var(--border); vertical-align: top; }
+  th { background: var(--surface); font-weight: 600; }
+  td:first-child { white-space: nowrap; }
+
+  /* Code */
+  pre { background: var(--code-bg); color: var(--code-text); padding: 1.1rem 1.25rem; border-radius: 8px; overflow-x: auto; font: .9rem/1.6 var(--mono); margin: 1rem 0; }
+  pre .c { color: #8d8d8d; }
+
+  footer { border-top: 1px solid var(--border); padding: 2.5rem 0 3.5rem; color: var(--muted); font-size: .9rem; }
+  footer p { margin: 0 0 .75rem; max-width: 52rem; }
+  footer strong { color: var(--text); }
+  @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+</style>
+</head>
+<body>
+
+<nav class="nav" aria-label="Page">
+  <div class="wrap">
+    <a class="brand" href="#top">lab-ai-demo</a>
+    <a class="link" href="#features">Features</a>
+    <a class="link" href="#screenshots">Screenshots</a>
+    <a class="link" href="#architecture">Architecture</a>
+    <a class="link" href="#stack">Stack</a>
+    <a class="link" href="#start">Get started</a>
+    <a class="link" href="#docs">Docs</a>
+    <a class="btn small" href="https://github.com/samisalkosuo/lab-ai-demo">GitHub</a>
+  </div>
+</nav>
+
+<main id="top">
+
+<header class="hero">
+  <div class="wrap">
+    <h1>Document intelligence and RAG<br>on <strong>Db2 vector search</strong></h1>
+    <p>Ask questions over your documents and get streamed answers with citations. Ingest PDFs, search them by meaning with IBM Db2 native vectors, translate text and transcribe audio, all from one web UI.</p>
+    <div class="actions">
+      <a class="btn" href="#screenshots">See screenshots</a>
+      <a class="btn secondary" href="https://github.com/samisalkosuo/lab-ai-demo">View on GitHub</a>
+    </div>
+    <ul class="badges" aria-label="Technologies">
+      <li>IBM Db2 VECTOR</li><li>Docling</li><li>Ollama embeddings</li><li>Whisper</li><li>Next.js 16</li><li>OpenLiberty</li><li>watsonx.ai · Ollama · RHAI · OpenAI</li>
+    </ul>
+    <div class="shot">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="screenshots/knowledge-base-chat-dark.png">
+        <img src="screenshots/knowledge-base-chat-light.png" alt="Scoped RAG chat over a Knowledge Base: a streamed answer with numbered citations next to the document list">
+      </picture>
+    </div>
+  </div>
+</header>
+
+<section id="features">
+  <div class="wrap">
+    <h2>What it does</h2>
+    <p class="lead">A complete, runnable demo of the pieces that make up a document question-answering system, from converting a PDF to citing the right paragraph in an answer.</p>
+    <div class="grid">
+      <div class="card"><h3>Knowledge Bases</h3><p>Five built-in typed collections (building inspections, doctor visits, project updates, social services visits, traffic incidents) plus your own. Each has filters, statistics and a document detail view.</p></div>
+      <div class="card"><h3>Scoped RAG chat</h3><p>Ask over a whole Knowledge Base, limited by the active filters, or over one document. Answers stream with <code>[n]</code> citations. <em>Analyze scope</em> reads many documents for overview questions.</p></div>
+      <div class="card"><h3>Explore Document</h3><p>Open one PDF, Markdown or text file, read it, translate it and chat with it. Documents are stored per user.</p></div>
+      <div class="card"><h3>General chat and translate</h3><p>Plain chat with the configured LLM, and a translator for pasted text between languages.</p></div>
+      <div class="card"><h3>Speech-to-text</h3><p>Upload audio or video and get a transcript as text, SRT or VTT from Whisper (Speaches). Translate the transcript afterwards.</p></div>
+      <div class="card"><h3>Your choice of LLM</h3><p>Chat and translation run on watsonx.ai, Ollama, Red Hat AI Inference (RHAI) or OpenAI. Pick a model from the header when the provider lists models.</p></div>
+      <div class="card"><h3>Login and roles</h3><p>OpenLDAP users get a <code>writer</code> or <code>reader</code> role, enforced in the UI route handlers.</p></div>
+      <div class="card"><h3>Five UI languages</h3><p>English, Finnish, Swedish, Norwegian and Danish, chosen by the user and stored in a cookie only.</p></div>
+    </div>
+  </div>
+</section>
+
+<section id="how">
+  <div class="wrap">
+    <h2>How it works</h2>
+    <p class="lead">Retrieval-Augmented Generation in three steps. The LLM answers from your documents, not from memory.</p>
+    <ol class="steps" style="margin-bottom:0">
+      <li><h3>Ingest</h3><p>Docling converts the PDF to markdown. The text is split into chunks, Ollama creates an embedding for each chunk and Db2 stores the chunks, vectors and metadata.</p></li>
+      <li><h3>Search</h3><p>The question is embedded the same way. Db2 finds the nearest chunks with <code>VECTOR_DISTANCE</code>, limited to the documents that match the active filters.</p></li>
+      <li><h3>Answer</h3><p>The LLM gets the question and the best chunks and streams an answer. Numbered citations link back to the source documents.</p></li>
+    </ol>
+  </div>
+</section>
+
+<section id="screenshots">
+  <div class="wrap">
+    <h2>Screenshots</h2>
+    <p class="lead">All screenshots use the synthetic sample data. Click one to enlarge it. They follow your light or dark browser setting.</p>
+    <div class="gallery">
+      <figure>
+        <button type="button" aria-label="Enlarge: Overview">
+          <picture><source media="(prefers-color-scheme: dark)" srcset="screenshots/overview-dark.png"><img loading="lazy" src="screenshots/overview-light.png" alt="Overview page with charts of documents across all Knowledge Bases"></picture>
+        </button>
+        <figcaption><strong>Overview.</strong> Statistics across all Knowledge Bases.</figcaption>
+      </figure>
+      <figure>
+        <button type="button" aria-label="Enlarge: Knowledge Base">
+          <picture><source media="(prefers-color-scheme: dark)" srcset="screenshots/knowledge-base-dark.png"><img loading="lazy" src="screenshots/knowledge-base-light.png" alt="Knowledge Base document list with filters"></picture>
+        </button>
+        <figcaption><strong>Knowledge Base.</strong> Document list with filters that also scope the chat.</figcaption>
+      </figure>
+      <figure>
+        <button type="button" aria-label="Enlarge: Knowledge Base statistics">
+          <picture><source media="(prefers-color-scheme: dark)" srcset="screenshots/knowledge-base-stats-dark.png"><img loading="lazy" src="screenshots/knowledge-base-stats-light.png" alt="Statistics charts for one Knowledge Base"></picture>
+        </button>
+        <figcaption><strong>Statistics.</strong> Charts built from the metadata of one Knowledge Base.</figcaption>
+      </figure>
+      <figure>
+        <button type="button" aria-label="Enlarge: Scoped RAG chat">
+          <picture><source media="(prefers-color-scheme: dark)" srcset="screenshots/knowledge-base-chat-dark.png"><img loading="lazy" src="screenshots/knowledge-base-chat-light.png" alt="Scoped RAG chat with a streamed answer and citations"></picture>
+        </button>
+        <figcaption><strong>Scoped RAG chat.</strong> A streamed answer with <code>[n]</code> citations.</figcaption>
+      </figure>
+      <figure>
+        <button type="button" aria-label="Enlarge: Document detail">
+          <picture><source media="(prefers-color-scheme: dark)" srcset="screenshots/document-detail-dark.png"><img loading="lazy" src="screenshots/document-detail-light.png" alt="Document detail with the converted document and its metadata"></picture>
+        </button>
+        <figcaption><strong>Document detail.</strong> The converted document next to its metadata. The original PDF and chunks are one tab away.</figcaption>
+      </figure>
+      <figure>
+        <button type="button" aria-label="Enlarge: General chat">
+          <picture><source media="(prefers-color-scheme: dark)" srcset="screenshots/chat-dark.png"><img loading="lazy" src="screenshots/chat-light.png" alt="General chat with the configured LLM"></picture>
+        </button>
+        <figcaption><strong>General chat.</strong> Plain chat with the configured LLM, without retrieval.</figcaption>
+      </figure>
+      <figure>
+        <button type="button" aria-label="Enlarge: Translate">
+          <picture><source media="(prefers-color-scheme: dark)" srcset="screenshots/translate-dark.png"><img loading="lazy" src="screenshots/translate-light.png" alt="Translate page with source text and its translation"></picture>
+        </button>
+        <figcaption><strong>Translate.</strong> Translate text between languages.</figcaption>
+      </figure>
+    </div>
+  </div>
+</section>
+
+<section id="architecture">
+  <div class="wrap">
+    <h2>Architecture</h2>
+    <p class="lead">The browser talks only to the UI. The UI is a backend-for-frontend that owns login and the LLM calls, and it delegates all data work to the Ingestion API.</p>
+    <div class="diagram">
+      <svg viewBox="0 0 900 520" role="img" aria-labelledby="arch-title arch-desc">
+        <title id="arch-title">Architecture diagram</title>
+        <desc id="arch-desc">The browser calls the Next.js UI. The UI authenticates against OpenLDAP, calls an LLM provider, and calls the OpenLiberty Ingestion API. The Ingestion API uses Db2, Docling, Ollama and Speaches.</desc>
+        <defs>
+          <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z"/></marker>
+        </defs>
+
+        <!-- Browser -->
+        <rect class="box" x="350" y="10" width="200" height="50" rx="6"/>
+        <text class="t1" x="450" y="40" text-anchor="middle">Browser</text>
+        <path class="edge" d="M450 60 V120" marker-end="url(#arrow)"/>
+        <text class="lbl" x="462" y="94">HTTP, NDJSON streaming</text>
+
+        <!-- UI -->
+        <rect class="box main" x="270" y="120" width="360" height="86" rx="6"/>
+        <text class="t1" x="450" y="148" text-anchor="middle">UI – Next.js 16 · :3000</text>
+        <text class="t2" x="450" y="170" text-anchor="middle">React pages + BFF route handlers (/api/*)</text>
+        <text class="t2" x="450" y="190" text-anchor="middle">Auth.js login · roles · RAG orchestration</text>
+
+        <!-- LDAP -->
+        <rect class="box" x="10" y="130" width="180" height="66" rx="6"/>
+        <text class="t1" x="100" y="157" text-anchor="middle">OpenLDAP</text>
+        <text class="t2" x="100" y="177" text-anchor="middle">user directory · :1389</text>
+        <path class="edge" d="M270 163 H190" marker-end="url(#arrow)"/>
+        <text class="lbl" x="230" y="155" text-anchor="middle">LDAP bind</text>
+
+        <!-- LLM -->
+        <rect class="box" x="710" y="130" width="180" height="66" rx="6"/>
+        <text class="t1" x="800" y="154" text-anchor="middle">LLM provider</text>
+        <text class="t2" x="800" y="172" text-anchor="middle">watsonx.ai · Ollama</text>
+        <text class="t2" x="800" y="188" text-anchor="middle">RHAI · OpenAI</text>
+        <path class="edge" d="M630 163 H710" marker-end="url(#arrow)"/>
+        <text class="lbl" x="670" y="155" text-anchor="middle">HTTPS</text>
+
+        <!-- Ingestion -->
+        <path class="edge" d="M450 206 V270" marker-end="url(#arrow)"/>
+        <text class="lbl" x="462" y="244">REST</text>
+        <rect class="box main" x="190" y="270" width="520" height="86" rx="6"/>
+        <text class="t1" x="450" y="298" text-anchor="middle">Ingestion API – OpenLiberty, Java 21 · :9080</text>
+        <text class="t2" x="450" y="320" text-anchor="middle">ingest · chunk · embed · search</text>
+        <text class="t2" x="450" y="340" text-anchor="middle">explore · Knowledge Bases · transcripts</text>
+
+        <!-- Bus to the four services -->
+        <path class="edge" d="M450 356 V396 M127 396 H772"/>
+        <path class="edge" d="M127 396 V430" marker-end="url(#arrow)"/>
+        <path class="edge" d="M342 396 V430" marker-end="url(#arrow)"/>
+        <path class="edge" d="M557 396 V430" marker-end="url(#arrow)"/>
+        <path class="edge" d="M772 396 V430" marker-end="url(#arrow)"/>
+
+        <rect class="box" x="30" y="430" width="195" height="80" rx="6"/>
+        <text class="t1" x="127" y="458" text-anchor="middle">IBM Db2 · :50000</text>
+        <text class="t2" x="127" y="478" text-anchor="middle">documents, chunks, VECTOR</text>
+        <text class="t2" x="127" y="496" text-anchor="middle">JDBC</text>
+
+        <rect class="box" x="245" y="430" width="195" height="80" rx="6"/>
+        <text class="t1" x="342" y="458" text-anchor="middle">Docling serve · :5001</text>
+        <text class="t2" x="342" y="478" text-anchor="middle">PDF layout to markdown</text>
+        <text class="t2" x="342" y="496" text-anchor="middle">HTTP</text>
+
+        <rect class="box" x="460" y="430" width="195" height="80" rx="6"/>
+        <text class="t1" x="557" y="458" text-anchor="middle">Ollama · :8080</text>
+        <text class="t2" x="557" y="478" text-anchor="middle">embeddings, classification</text>
+        <text class="t2" x="557" y="496" text-anchor="middle">HTTP</text>
+
+        <rect class="box" x="675" y="430" width="195" height="80" rx="6"/>
+        <text class="t1" x="772" y="458" text-anchor="middle">Speaches · :8000</text>
+        <text class="t2" x="772" y="478" text-anchor="middle">Whisper speech-to-text</text>
+        <text class="t2" x="772" y="496" text-anchor="middle">HTTP</text>
+      </svg>
+    </div>
+    <ul class="points">
+      <li><strong>The UI</strong> is the only component a user talks to. It checks the session, calls the Ingestion API for data and search, and calls the LLM provider for chat, translation and metadata extraction.</li>
+      <li><strong>The Ingestion API</strong> owns all data. It converts documents with Docling, creates embeddings with Ollama, stores chunks and vectors in Db2 and searches them with <code>VECTOR_DISTANCE</code>. It sends audio to Speaches.</li>
+      <li><strong>The LLM provider</strong> is used by the UI only. Embeddings always come from Ollama through the Ingestion API.</li>
+    </ul>
+    <p><a class="btn secondary" href="https://github.com/samisalkosuo/lab-ai-demo/blob/main/ARCHITECTURE.md">Read the full architecture document</a></p>
+  </div>
+</section>
+
+<section id="stack">
+  <div class="wrap">
+    <h2>Services</h2>
+    <p class="lead">Seven containers on one network, managed by a single Python script that works with Podman or Docker.</p>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Service</th><th>Technology</th><th>Port</th><th>Role</th></tr></thead>
+        <tbody>
+          <tr><td><code>ui</code></td><td>Next.js 16, React 19, Carbon Design System, Auth.js</td><td><code>3000</code></td><td>Web UI and backend-for-frontend</td></tr>
+          <tr><td><code>ingestion</code></td><td>OpenLiberty, Java 21, Jakarta EE 10</td><td><code>9080</code></td><td>Ingestion, search, Explore, Knowledge Bases, transcripts</td></tr>
+          <tr><td><code>db2</code></td><td>IBM Db2 Community Edition</td><td><code>50000</code></td><td>Documents, chunks, vectors and metadata</td></tr>
+          <tr><td><code>docling</code></td><td>docling-serve</td><td><code>5001</code></td><td>PDF layout extraction and markdown conversion</td></tr>
+          <tr><td><code>ollama</code></td><td>Ollama</td><td><code>8080</code>, <code>11434</code></td><td>Embedding models and local chat models</td></tr>
+          <tr><td><code>speaches</code></td><td>Speaches (Whisper)</td><td><code>8000</code></td><td>Speech-to-text</td></tr>
+          <tr><td><code>openldap</code></td><td>OpenLDAP</td><td><code>1389</code></td><td>User directory for login</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+</section>
+
+<section id="start">
+  <div class="wrap">
+    <h2>Get started</h2>
+    <p class="lead">You need Python 3 and Podman (or Docker). A GPU helps Ollama but is not required for the UI itself.</p>
+<pre><span class="c"># 1. Create your configuration and fill in passwords and LLM credentials</span>
+cp config.ini.sample config.ini
+
+<span class="c"># 2. Pull images, build the two local ones and start everything</span>
+python aidemo.py pull all
+python aidemo.py build ingestion
+python aidemo.py build ui
+python aidemo.py start all
+
+<span class="c"># 3. Open http://localhost:3000 and sign in with a user from [openldap]</span></pre>
+    <p><a class="btn secondary" href="https://github.com/samisalkosuo/lab-ai-demo#getting-started">Full instructions, commands and configuration</a></p>
+  </div>
+</section>
+
+<section id="docs">
+  <div class="wrap">
+    <h2>Documentation</h2>
+    <p class="lead">The details live in the repository.</p>
+    <div class="grid">
+      <a class="card" href="https://github.com/samisalkosuo/lab-ai-demo#readme"><h3>README</h3><p>Overview, services, getting started, configuration and sample data.</p></a>
+      <a class="card" href="https://github.com/samisalkosuo/lab-ai-demo/blob/main/ARCHITECTURE.md"><h3>ARCHITECTURE.md</h3><p>Components, data model, key flows and the configuration reference.</p></a>
+      <a class="card" href="https://github.com/samisalkosuo/lab-ai-demo/blob/main/ui/README.md"><h3>UI guide</h3><p>UI features, RAG chat behaviour, Analyze scope and a demo script.</p></a>
+      <a class="card" href="https://github.com/samisalkosuo/lab-ai-demo/blob/main/ingestion-openliberty/README.md"><h3>Ingestion API</h3><p>Endpoints, filter whitelist, Explore documents, Db2 export and import.</p></a>
+      <a class="card" href="https://github.com/samisalkosuo/lab-ai-demo/blob/main/ui/messages/README.md"><h3>Translations</h3><p>How to add and maintain UI languages.</p></a>
+      <a class="card" href="https://github.com/samisalkosuo/lab-ai-demo/blob/main/tools/screenshots/README.md"><h3>Screenshots tool</h3><p>How the screenshots on this page are refreshed.</p></a>
+    </div>
+  </div>
+</section>
+
+</main>
+
+<footer>
+  <div class="wrap">
+    <p><strong>Not an official product.</strong> This is a personal demonstration project. It is not an official IBM product and is not supported or endorsed by IBM. IBM, Db2, watsonx and Red Hat are trademarks of their respective owners.</p>
+    <p><strong>Synthetic data only.</strong> All people, patients, clients, addresses, organizations and events in the sample documents are fictional.</p>
+    <p><strong>Demo security.</strong> The default accounts are for local demos only. Change all passwords before you run it anywhere else.</p>
+    <p>Licensed under the <a href="https://github.com/samisalkosuo/lab-ai-demo/blob/main/LICENSE">Apache License 2.0</a>. See the <a href="https://github.com/samisalkosuo/lab-ai-demo#notices">notices</a> and <a href="https://github.com/samisalkosuo/lab-ai-demo">source on GitHub</a>.</p>
+  </div>
+</footer>
+
+<dialog id="lightbox" aria-label="Enlarged screenshot"><img alt=""></dialog>
+<script>
+  // Click a screenshot to see it in full size. Without JavaScript the page still works.
+  (function () {
+    var dialog = document.getElementById("lightbox");
+    var big = dialog.querySelector("img");
+    if (!dialog.showModal) return;
+    document.querySelectorAll(".gallery button").forEach(function (button) {
+      button.addEventListener("click", function () {
+        var img = button.querySelector("img");
+        var src = img.getAttribute("src");
+        var source = button.querySelector("source");
+        if (source && window.matchMedia(source.media).matches) src = source.getAttribute("srcset");
+        big.src = src;
+        big.alt = img.alt;
+        dialog.showModal();
+      });
+    });
+    dialog.addEventListener("click", function () { dialog.close(); });
+  })();
+</script>
+</body>
+</html>
