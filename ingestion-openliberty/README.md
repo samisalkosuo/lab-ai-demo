@@ -488,37 +488,46 @@ Filters use **case-insensitive "contains"** matching (SQL `UPPER(col) LIKE '%VAL
 
 ### What it does
 
-- **Export mode** — connects to Db2 and exports all application tables:
-  - **Scalar/vector tables** — `SELECT *` per table, written to `<table>.jsonl` (one JSON object per row). Vector columns (`VECTOR` type or name ending in `EMBEDDING`) are decoded from raw little-endian `FLOAT32` binary into plain JSON float arrays.
+- **Export mode** — connects to Db2 and exports **every table** in the current schema. The table list is discovered from JDBC metadata, so tables added in future versions are exported without code changes:
+  - **Regular tables** — written to `<TABLE>.jsonl` (one JSON object per row). `VECTOR` columns are written as JSON float arrays.
+  - **Other `BLOB` columns** (for example `EXPLORE_DOCUMENTS.ORIGINAL_FILE`) — streamed to `<TABLE>.blobs/<COLUMN>/<key>`, where `<key>` is the value of the table's first non-BLOB column. They are left out of the JSONL row.
   - **`DOCUMENT_FILES`** — BLOB content is too large and non-textual for JSONL. Instead, the scalar metadata (`DOCUMENT_ID`, `FILENAME`, `MIME_TYPE`, `FILE_SIZE`, `CREATED_AT`) is written to `DOCUMENT_FILES.jsonl`, and each file's binary content is streamed to `DOCUMENT_FILES/<document_id>` on disk.
-- **Import mode** — reads the export directory and re-inserts all data:
-  - JSONL tables use batched `INSERT` (100 rows/batch, one transaction per batch). Vectors are re-encoded to Db2's `VECTOR(CAST(? AS CLOB(64K)), 4096, FLOAT32)` constructor syntax.
+- **Import mode** — reads the export directory and loads every `<TABLE>.jsonl` file into the table of the same name (existing rows of those tables are deleted first):
+  - JSONL tables use batched `INSERT` (up to 100 rows or about 16 MB per batch, one transaction per batch). Vectors are sent as `[f1,f2,...]` strings.
+  - `*.blobs/` files are streamed back via `setBinaryStream`. Rows without a file get `NULL`.
   - `DOCUMENT_FILES` rows are inserted one at a time, streaming each binary file back via `setBinaryStream`. Commits every 10 rows to bound memory.
+  - The target tables must already exist. Start the ingestion service once against the empty database (or run `db2-reset`) before importing. A `.jsonl` file whose table does not exist in the target is skipped with a notice.
 
 ### Tables handled
 
+All tables in the schema. At the time of writing:
+
 | Table | Method | Description |
 |---|---|---|
+| `KNOWLEDGE_BASES` | JSONL | Knowledge base definitions |
 | `DOC_GENERIC` | JSONL | Generic uploaded documents (metadata only) |
 | `DOC_BUILDING_INSPECTION` | JSONL | Building inspection typed metadata + embedding |
 | `DOC_DOCTOR_VISIT` | JSONL | Doctor visit typed metadata + embedding |
 | `DOC_PROJECT_UPDATE` | JSONL | Project update typed metadata + embedding |
 | `DOC_SOCIAL_SERVICES_VISIT` | JSONL | Social services visit typed metadata + embedding |
 | `DOC_TRAFFIC_INCIDENT` | JSONL | Traffic incident typed metadata + embedding |
+| `DOC_CUSTOM` | JSONL | Custom knowledge base documents metadata + embedding |
 | `DOCUMENT_CHUNKS` | JSONL | Chunk text + 4096-dimension `EMBEDDING` vectors |
+| `EXPLORE_DOCUMENTS` | JSONL + `.blobs` | Explore documents: markdown text and original file (`ORIGINAL_FILE`) |
+| `EXPLORE_CHUNKS` | JSONL | Explore chunks + `EMBEDDING` vectors |
+| `EXPLORE_TRANSCRIPTS` | JSONL + `.blobs` | Transcripts: text, SRT, VTT, JSON and original media (`ORIGINAL_FILE`) |
+| `EXPLORE_TRANSCRIPT_TRANSLATIONS` | JSONL | Transcript translations |
 | `DOCUMENT_FILES` | JSONL + binary files | Raw source file BLOB (`CONTENT BLOB(100M)`) |
 
 ### Export directory layout
 
 ```
 <dir>/
-  DOC_GENERIC.jsonl
-  DOC_BUILDING_INSPECTION.jsonl
-  DOC_DOCTOR_VISIT.jsonl
-  DOC_PROJECT_UPDATE.jsonl
-  DOC_SOCIAL_SERVICES_VISIT.jsonl
-  DOC_TRAFFIC_INCIDENT.jsonl
-  DOCUMENT_CHUNKS.jsonl
+  <TABLE>.jsonl                 ← one file per table (all tables except DOCUMENT_FILES)
+  EXPLORE_DOCUMENTS.blobs/
+    ORIGINAL_FILE/<document_id> ← BLOB columns of other tables, one file per row
+  EXPLORE_TRANSCRIPTS.blobs/
+    ORIGINAL_FILE/<transcript_id>
   DOCUMENT_FILES.jsonl          ← scalar metadata only (no CONTENT)
   DOCUMENT_FILES/
     <document_id>               ← raw binary file (original bytes, no encoding)
@@ -529,12 +538,13 @@ Filters use **case-insensitive "contains"** matching (SQL `UPPER(col) LIKE '%VAL
 ### How it works
 
 1. **Connection** — uses the Db2 JCC JDBC driver (`com.ibm.db2.jcc.DB2Driver`). Connection details come from CLI flags or environment variables, with sensible defaults.
-2. **Vector decoding (export)** — raw bytes from Db2 vector columns are parsed as a little-endian `FLOAT32` stream via `ByteBuffer`, producing a JSON float array that survives round-trips through any text tooling.
-3. **BLOB export** — `Blob.getBinaryStream()` is streamed directly to disk; `Blob.free()` is called immediately after to release the Db2 LOB locator. No Base64, no memory spike.
-4. **Batched inserts (import)** — rows are buffered 100 at a time and committed atomically. On failure the transaction is rolled back and the exception propagates.
-5. **BLOB import** — each binary file is streamed back via `PreparedStatement.setBinaryStream()`, committed every 10 rows to bound memory.
-6. **Missing tables/files are skipped gracefully** — a notice is printed and processing continues.
-7. **String truncation** — string columns are silently truncated to their schema limits before insertion to avoid constraint errors.
+2. **Table discovery (export)** — `DatabaseMetaData.getTables()` lists all tables of the connection's current schema. Column types are read from metadata to decide how each column is exported.
+3. **Vector export** — `VECTOR` columns are selected with `VECTOR_TO_CHAR()` and parsed into a JSON float array that survives round-trips through any text tooling.
+4. **BLOB export** — `Blob.getBinaryStream()` is streamed directly to disk; `Blob.free()` is called immediately after to release the Db2 LOB locator. No Base64, no memory spike.
+5. **Batched inserts (import)** — rows are buffered and committed atomically. On failure the transaction is rolled back and the exception propagates. Timestamp strings are converted based on the target column type.
+6. **BLOB import** — each binary file is streamed back via `PreparedStatement.setBinaryStream()`; `DOCUMENT_FILES` is committed every 10 rows to bound memory.
+7. **Errors fail the export** — a table that cannot be read stops the export with a non-zero exit code instead of being skipped silently.
+8. **String truncation** — string columns are silently truncated to their schema limits before insertion to avoid constraint errors.
 
 ### Running the CLI
 

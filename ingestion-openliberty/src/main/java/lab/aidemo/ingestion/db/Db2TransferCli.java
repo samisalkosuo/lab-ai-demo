@@ -22,7 +22,6 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -32,32 +31,31 @@ import java.util.stream.Collectors;
  * Lightweight Standalone Java CLI tool for high-performance Db2 Export and Import.
  * Preserves 4096-dimension vector embeddings using JSONL format.
  *
- * <p>DOCUMENT_FILES is handled separately: BLOB content is written as individual binary
- * files under a {@code DOCUMENT_FILES/} subdirectory; the JSONL file for that table
- * records only the scalar metadata columns (no CONTENT column).
+ * <p>Export covers <b>every table</b> in the connection's current schema (discovered via
+ * JDBC metadata, so tables added later are included automatically). Import loads every
+ * {@code <TABLE>.jsonl} file found in the directory into the table of the same name.
+ *
+ * <p>BLOB columns are not written to JSONL: each BLOB value is stored as a binary file at
+ * {@code <TABLE>.blobs/<COLUMN>/<key>}, where {@code <key>} is the value of the table's
+ * first non-BLOB column.
+ *
+ * <p>DOCUMENT_FILES is handled separately (older export layout, kept for compatibility):
+ * BLOB content is written as individual binary files under a {@code DOCUMENT_FILES/}
+ * subdirectory; the JSONL file for that table records only the scalar metadata columns.
  */
 public class Db2TransferCli {
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
-    /**
-     * Tables exported/imported via JSONL (scalar + vector columns only).
-     * DOCUMENT_FILES is handled separately because its CONTENT column is a BLOB(100M).
-     */
-    private static final List<String> JSONL_TABLES = Arrays.asList(
-            "KNOWLEDGE_BASES",
-            "DOC_GENERIC",
-            "DOC_BUILDING_INSPECTION",
-            "DOC_DOCTOR_VISIT",
-            "DOC_PROJECT_UPDATE",
-            "DOC_SOCIAL_SERVICES_VISIT",
-            "DOC_TRAFFIC_INCIDENT",
-            "DOC_CUSTOM",
-            "DOCUMENT_CHUNKS"
-    );
-
     /** Subdirectory name used for raw BLOB files from DOCUMENT_FILES. */
     private static final String FILES_SUBDIR = "DOCUMENT_FILES";
+
+    /** Suffix of the per-table directory holding BLOB column files. */
+    private static final String BLOBS_SUFFIX = ".blobs";
+
+    /** Flush an import batch once it holds this many rows or about this many characters. */
+    private static final int BATCH_ROWS = 100;
+    private static final long BATCH_CHARS = 16L * 1024 * 1024;
 
     public static void main(String[] args) {
         String mode = "export";
@@ -176,7 +174,8 @@ public class Db2TransferCli {
         System.out.println("  --dir, -d <directory>              Output/Input directory for .jsonl files (default: db2_export_data)");
         System.out.println();
         System.out.println("Export layout:");
-        System.out.println("  <dir>/<TABLE_NAME>.jsonl            -- scalar + vector columns");
+        System.out.println("  <dir>/<TABLE_NAME>.jsonl            -- one file per table (all tables are exported)");
+        System.out.println("  <dir>/<TABLE_NAME>.blobs/<COLUMN>/<key> -- BLOB column values (<key> = first non-BLOB column)");
         System.out.println("  <dir>/DOCUMENT_FILES.jsonl          -- DOCUMENT_FILES metadata (no CONTENT)");
         System.out.println("  <dir>/DOCUMENT_FILES/<document_id>  -- raw BLOB file for each document");
         System.out.println();
@@ -189,8 +188,31 @@ public class Db2TransferCli {
     // Export
     // -------------------------------------------------------------------------
 
+    /**
+     * Lists every table (not views) in the connection's current schema, except
+     * DOCUMENT_FILES which has its own export layout. Sorted for stable output.
+     */
+    private static List<String> listTables(Connection conn) throws SQLException {
+        List<String> tables = new ArrayList<>();
+        try (ResultSet rs = conn.getMetaData().getTables(null, conn.getSchema(), "%", new String[]{"TABLE"})) {
+            while (rs.next()) {
+                String name = rs.getString("TABLE_NAME");
+                if (!FILES_SUBDIR.equalsIgnoreCase(name)) tables.add(name);
+            }
+        }
+        java.util.Collections.sort(tables);
+        return tables;
+    }
+
+    /** Makes a column value safe to use as a file name. */
+    private static String blobFileName(Object key) {
+        return String.valueOf(key).replaceAll("[^A-Za-z0-9._-]", "_");
+    }
+
     private static void exportAll(Connection conn, File baseDir) throws Exception {
-        for (String table : JSONL_TABLES) {
+        List<String> tables = listTables(conn);
+        System.out.println("Found " + tables.size() + " tables to export: " + String.join(", ", tables));
+        for (String table : tables) {
             File outFile = new File(baseDir, table + ".jsonl");
             System.out.println("Exporting table " + table + " -> " + outFile.getName() + "...");
             int rowCount = exportTable(conn, table, outFile);
@@ -202,89 +224,107 @@ public class Db2TransferCli {
         System.out.println("Export completed successfully.");
     }
 
-    private static int exportTable(Connection conn, String table, File outFile) {
+    private static int exportTable(Connection conn, String table, File outFile) throws Exception {
         int rows = 0;
-        try {
-            // Discover column names and types via metadata before building the SELECT.
-            // - VECTOR columns:    wrapped with VECTOR_TO_CHAR(); getObject() returns a JCC
-            //                      Clob-like object that Jackson cannot serialise.
-            // - CLOB/LONGVARCHAR:  getObject() also returns a JCC Clob; use getString().
-            // - TIMESTAMP columns: getObject() returns java.sql.Timestamp which Jackson
-            //                      serialises as epoch-ms long; use getString() to get the
-            //                      ISO string "2024-11-21 10:30:00.0" instead, which
-            //                      Timestamp.valueOf() can parse back on import.
-            List<String>  colNames     = new ArrayList<>();
-            List<Boolean> isVector     = new ArrayList<>();
-            List<Boolean> isClob       = new ArrayList<>();
-            List<Boolean> isTimestamp  = new ArrayList<>();
-            DatabaseMetaData dbMeta = conn.getMetaData();
-            try (ResultSet cols = dbMeta.getColumns(null, null, table.toUpperCase(), "%")) {
-                while (cols.next()) {
-                    String colName  = cols.getString("COLUMN_NAME");
-                    String typeName = cols.getString("TYPE_NAME");
-                    int    dataType = cols.getInt("DATA_TYPE");
-                    colNames.add(colName);
-                    boolean vec  = "VECTOR".equalsIgnoreCase(typeName);
-                    // CLOB = 2005, LONGVARCHAR = -1
-                    boolean clob = !vec && (dataType == java.sql.Types.CLOB
-                                        || dataType == java.sql.Types.LONGVARCHAR
-                                        || "CLOB".equalsIgnoreCase(typeName));
-                    // TIMESTAMP = 93
-                    boolean ts   = !vec && !clob && (dataType == java.sql.Types.TIMESTAMP
-                                        || "TIMESTAMP".equalsIgnoreCase(typeName));
-                    isVector.add(vec);
-                    isClob.add(clob);
-                    isTimestamp.add(ts);
-                }
+        // Discover column names and types via metadata before building the SELECT.
+        // - VECTOR columns:    wrapped with VECTOR_TO_CHAR(); getObject() returns a JCC
+        //                      Clob-like object that Jackson cannot serialise.
+        // - CLOB/LONGVARCHAR:  getObject() also returns a JCC Clob; use getString().
+        // - TIMESTAMP columns: getObject() returns java.sql.Timestamp which Jackson
+        //                      serialises as epoch-ms long; use getString() to get the
+        //                      ISO string "2024-11-21 10:30:00.0" instead, which
+        //                      Timestamp.valueOf() can parse back on import.
+        // - BLOB columns:      streamed to <TABLE>.blobs/<COLUMN>/<key> and left out of
+        //                      the JSONL row; <key> is the first non-BLOB column value.
+        List<String>  colNames     = new ArrayList<>();
+        List<Boolean> isVector     = new ArrayList<>();
+        List<Boolean> isClob       = new ArrayList<>();
+        List<Boolean> isTimestamp  = new ArrayList<>();
+        List<Boolean> isBlob       = new ArrayList<>();
+        DatabaseMetaData dbMeta = conn.getMetaData();
+        try (ResultSet cols = dbMeta.getColumns(null, conn.getSchema(), table, "%")) {
+            while (cols.next()) {
+                String colName  = cols.getString("COLUMN_NAME");
+                String typeName = cols.getString("TYPE_NAME");
+                int    dataType = cols.getInt("DATA_TYPE");
+                colNames.add(colName);
+                boolean vec  = "VECTOR".equalsIgnoreCase(typeName);
+                boolean blob = !vec && (dataType == java.sql.Types.BLOB || "BLOB".equalsIgnoreCase(typeName));
+                // CLOB = 2005, LONGVARCHAR = -1
+                boolean clob = !vec && !blob && (dataType == java.sql.Types.CLOB
+                                    || dataType == java.sql.Types.LONGVARCHAR
+                                    || "CLOB".equalsIgnoreCase(typeName));
+                // TIMESTAMP = 93
+                boolean ts   = !vec && !blob && !clob && (dataType == java.sql.Types.TIMESTAMP
+                                    || "TIMESTAMP".equalsIgnoreCase(typeName));
+                isVector.add(vec);
+                isClob.add(clob);
+                isTimestamp.add(ts);
+                isBlob.add(blob);
             }
-            if (colNames.isEmpty()) {
-                System.out.println("  Notice: Table " + table + " not found or has no columns.");
-                return 0;
+        }
+        if (colNames.isEmpty()) {
+            System.out.println("  Notice: Table " + table + " has no columns, skipping.");
+            return 0;
+        }
+
+        String keyCol = null;
+        for (int i = 0; i < colNames.size(); i++) {
+            if (!isBlob.get(i)) { keyCol = colNames.get(i); break; }
+        }
+        File blobsDir = new File(outFile.getParentFile(), table + BLOBS_SUFFIX);
+
+        // Build SELECT with VECTOR_TO_CHAR() for vector columns
+        StringBuilder sql = new StringBuilder("SELECT ");
+        for (int i = 0; i < colNames.size(); i++) {
+            if (i > 0) sql.append(", ");
+            if (isVector.get(i)) {
+                sql.append("VECTOR_TO_CHAR(").append(colNames.get(i)).append(") AS ").append(colNames.get(i));
+            } else {
+                sql.append(colNames.get(i));
             }
+        }
+        sql.append(" FROM ").append(table);
 
-            // Build SELECT with VECTOR_TO_CHAR() for vector columns
-            StringBuilder sql = new StringBuilder("SELECT ");
-            for (int i = 0; i < colNames.size(); i++) {
-                if (i > 0) sql.append(", ");
-                if (isVector.get(i)) {
-                    sql.append("VECTOR_TO_CHAR(").append(colNames.get(i)).append(") AS ").append(colNames.get(i));
-                } else {
-                    sql.append(colNames.get(i));
-                }
-            }
-            sql.append(" FROM ").append(table);
+        try (Statement stmt = conn.createStatement();
+             ResultSet rs = stmt.executeQuery(sql.toString());
+             BufferedWriter writer = new BufferedWriter(new FileWriter(outFile, false))) {
 
-            try (Statement stmt = conn.createStatement();
-                 ResultSet rs = stmt.executeQuery(sql.toString());
-                 BufferedWriter writer = new BufferedWriter(new FileWriter(outFile, false))) {
-
-                while (rs.next()) {
-                    Map<String, Object> rowMap = new LinkedHashMap<>();
-                    for (int i = 0; i < colNames.size(); i++) {
-                        String colName = colNames.get(i);
-                        if (isVector.get(i)) {
-                            // VECTOR_TO_CHAR returns "[f1,f2,...]"; parse to List<Float>
-                            String vec = rs.getString(colName);
-                            rowMap.put(colName, vec != null ? parseVectorString(vec) : null);
-                        } else if (isClob.get(i)) {
-                            // getString() materialises the CLOB as a plain Java String
-                            rowMap.put(colName, rs.getString(colName));
-                        } else if (isTimestamp.get(i)) {
-                            // getString() gives "2024-11-21 10:30:00.0" — avoids epoch-ms long
-                            rowMap.put(colName, rs.getString(colName));
-                        } else {
-                            rowMap.put(colName, rs.getObject(colName));
+            while (rs.next()) {
+                Map<String, Object> rowMap = new LinkedHashMap<>();
+                for (int i = 0; i < colNames.size(); i++) {
+                    String colName = colNames.get(i);
+                    if (isBlob.get(i)) {
+                        Blob blob = rs.getBlob(colName);
+                        if (blob != null) {
+                            File colDir = new File(blobsDir, colName);
+                            colDir.mkdirs();
+                            File blobFile = new File(colDir, blobFileName(rs.getString(keyCol)));
+                            try (InputStream in = blob.getBinaryStream();
+                                 FileOutputStream out = new FileOutputStream(blobFile)) {
+                                in.transferTo(out);
+                            } finally {
+                                blob.free();
+                            }
                         }
+                    } else if (isVector.get(i)) {
+                        // VECTOR_TO_CHAR returns "[f1,f2,...]"; parse to List<Float>
+                        String vec = rs.getString(colName);
+                        rowMap.put(colName, vec != null ? parseVectorString(vec) : null);
+                    } else if (isClob.get(i)) {
+                        // getString() materialises the CLOB as a plain Java String
+                        rowMap.put(colName, rs.getString(colName));
+                    } else if (isTimestamp.get(i)) {
+                        // getString() gives "2024-11-21 10:30:00.0" — avoids epoch-ms long
+                        rowMap.put(colName, rs.getString(colName));
+                    } else {
+                        rowMap.put(colName, rs.getObject(colName));
                     }
-                    writer.write(MAPPER.writeValueAsString(rowMap));
-                    writer.newLine();
-                    rows++;
                 }
+                writer.write(MAPPER.writeValueAsString(rowMap));
+                writer.newLine();
+                rows++;
             }
-        } catch (SQLException e) {
-            System.out.println("  Notice: Table " + table + " not present or error: " + e.getMessage());
-        } catch (Exception e) {
-            System.err.println("  Error writing to " + outFile.getName() + ": " + e.getMessage());
         }
         return rows;
     }
@@ -363,13 +403,29 @@ public class Db2TransferCli {
     // -------------------------------------------------------------------------
 
     private static void importAll(Connection conn, File baseDir) throws Exception {
-        // Delete in reverse dependency order to satisfy FK constraints, then insert
-        // in forward order. This makes re-running import idempotent.
-        List<String> reverseTables = new ArrayList<>(JSONL_TABLES);
-        java.util.Collections.reverse(reverseTables);
-        for (String table : reverseTables) {
-            File inFile = new File(baseDir, table + ".jsonl");
-            if (!inFile.exists()) continue;
+        // Import every <TABLE>.jsonl present in the directory (DOCUMENT_FILES.jsonl has its
+        // own handling below). The tables must already exist in the target schema (start the
+        // ingestion service once against the empty database). The schema has no foreign keys,
+        // so table order does not matter. Existing rows of each imported table are deleted
+        // first, which makes re-running import idempotent.
+        java.util.Set<String> existing = new java.util.HashSet<>(listTables(conn));
+        File[] jsonlFiles = baseDir.listFiles((d, name) -> name.endsWith(".jsonl"));
+        List<String> tables = new ArrayList<>();
+        if (jsonlFiles != null) {
+            for (File f : jsonlFiles) {
+                String table = f.getName().substring(0, f.getName().length() - ".jsonl".length());
+                if (FILES_SUBDIR.equalsIgnoreCase(table)) continue;
+                if (!existing.contains(table)) {
+                    System.out.println("Skipping " + table + " (table does not exist in the target database; "
+                            + "start the ingestion service once to create the schema)");
+                    continue;
+                }
+                tables.add(table);
+            }
+        }
+        java.util.Collections.sort(tables);
+
+        for (String table : tables) {
             try (Statement st = conn.createStatement()) {
                 st.execute("DELETE FROM " + table);
             }
@@ -383,14 +439,10 @@ public class Db2TransferCli {
             }
         }
 
-        for (String table : JSONL_TABLES) {
+        for (String table : tables) {
             File inFile = new File(baseDir, table + ".jsonl");
-            if (!inFile.exists()) {
-                System.out.println("Skipping " + table + " (file " + inFile.getName() + " not found)");
-                continue;
-            }
             System.out.println("Importing table " + table + " <- " + inFile.getName() + "...");
-            int count = importTable(conn, table, inFile);
+            int count = importTable(conn, table, inFile, new File(baseDir, table + BLOBS_SUFFIX));
             System.out.println("  Imported " + count + " rows.");
         }
 
@@ -405,8 +457,25 @@ public class Db2TransferCli {
         System.out.println("Import completed successfully.");
     }
 
-    private static int importTable(Connection conn, String table, File inFile) throws Exception {
+    private static int importTable(Connection conn, String table, File inFile, File blobsDir) throws Exception {
+        // Column types of the target table decide how values are bound.
+        java.util.Set<String> timestampCols = new java.util.HashSet<>();
+        List<String> blobCols = new ArrayList<>();
+        try (ResultSet cols = conn.getMetaData().getColumns(null, conn.getSchema(), table, "%")) {
+            while (cols.next()) {
+                String colName  = cols.getString("COLUMN_NAME");
+                String typeName = cols.getString("TYPE_NAME");
+                int    dataType = cols.getInt("DATA_TYPE");
+                if (dataType == java.sql.Types.BLOB || "BLOB".equalsIgnoreCase(typeName)) {
+                    blobCols.add(colName);
+                } else if (dataType == java.sql.Types.TIMESTAMP || "TIMESTAMP".equalsIgnoreCase(typeName)) {
+                    timestampCols.add(colName.toUpperCase());
+                }
+            }
+        }
+
         List<Map<String, Object>> batch = new ArrayList<>();
+        long batchChars = 0;
         int totalImported = 0;
 
         try (BufferedReader reader = new BufferedReader(new FileReader(inFile))) {
@@ -415,14 +484,17 @@ public class Db2TransferCli {
                 if (line.isBlank()) continue;
                 Map<String, Object> map = MAPPER.readValue(line, new TypeReference<>() {});
                 batch.add(map);
-                if (batch.size() >= 100) {
-                    insertBatch(conn, table, batch);
+                batchChars += line.length();
+                // Flush on row count or accumulated size (large CLOB rows) to bound memory
+                if (batch.size() >= BATCH_ROWS || batchChars >= BATCH_CHARS) {
+                    insertBatch(conn, table, batch, timestampCols, blobCols, blobsDir);
                     totalImported += batch.size();
                     batch.clear();
+                    batchChars = 0;
                 }
             }
             if (!batch.isEmpty()) {
-                insertBatch(conn, table, batch);
+                insertBatch(conn, table, batch, timestampCols, blobCols, blobsDir);
                 totalImported += batch.size();
                 batch.clear();
             }
@@ -489,10 +561,19 @@ public class Db2TransferCli {
         return count;
     }
 
-    private static void insertBatch(Connection conn, String table, List<Map<String, Object>> rows) throws Exception {
+    private static void insertBatch(Connection conn, String table, List<Map<String, Object>> rows,
+                                    java.util.Set<String> timestampCols, List<String> blobCols,
+                                    File blobsDir) throws Exception {
         if (rows.isEmpty()) return;
         Map<String, Object> firstRow = rows.get(0);
         List<String> columns = new ArrayList<>(firstRow.keySet());
+        // The key used to name BLOB files is the first column of the JSONL row (see exportTable).
+        String keyCol = columns.isEmpty() ? null : columns.get(0);
+        int jsonColCount = columns.size();
+        // BLOB columns are always inserted (NULL when no file was exported for the row).
+        for (String blobCol : blobCols) {
+            if (!columns.contains(blobCol)) columns.add(blobCol);
+        }
 
         StringBuilder sql = new StringBuilder("INSERT INTO ").append(table).append(" (");
         sql.append(String.join(", ", columns)).append(") VALUES (");
@@ -513,30 +594,53 @@ public class Db2TransferCli {
         conn.setAutoCommit(false);
         try (PreparedStatement ps = conn.prepareStatement(sql.toString())) {
             for (Map<String, Object> row : rows) {
-                for (int i = 0; i < columns.size(); i++) {
-                    String col = columns.get(i);
-                    Object val = row.get(col);
-                    if (col.endsWith("EMBEDDING")) {
-                        ps.setObject(i + 1, (String)val);
-                    } else if (val == null) {
-                        ps.setObject(i + 1, null);
-                    } else if (val instanceof String str) {
-                        // Detect Db2 timestamp strings ("yyyy-MM-dd HH:mm:ss.S") and
-                        // convert to java.sql.Timestamp so JCC accepts them.
-                        if (looksLikeTimestamp(str)) {
-                            try {
-                                ps.setTimestamp(i + 1, java.sql.Timestamp.valueOf(str));
-                            } catch (IllegalArgumentException e) {
+                List<InputStream> openStreams = new ArrayList<>();
+                try {
+                    for (int i = 0; i < columns.size(); i++) {
+                        String col = columns.get(i);
+                        if (i >= jsonColCount) {
+                            // BLOB column: bind the exported file, or NULL if there is none
+                            File blobFile = keyCol == null ? null
+                                    : new File(new File(blobsDir, col), blobFileName(row.get(keyCol)));
+                            if (blobFile != null && blobFile.isFile()) {
+                                FileInputStream fis = new FileInputStream(blobFile);
+                                openStreams.add(fis);
+                                ps.setBinaryStream(i + 1, fis, blobFile.length());
+                            } else {
+                                ps.setNull(i + 1, java.sql.Types.BLOB);
+                            }
+                            continue;
+                        }
+                        Object val = row.get(col);
+                        if (col.endsWith("EMBEDDING")) {
+                            // Export writes vectors as JSON arrays; Db2 takes "[f1,f2,...]"
+                            if (val instanceof List<?> list) {
+                                val = list.stream().map(String::valueOf)
+                                        .collect(Collectors.joining(",", "[", "]"));
+                            }
+                            ps.setObject(i + 1, (String) val);
+                        } else if (val == null) {
+                            ps.setObject(i + 1, null);
+                        } else if (val instanceof String str) {
+                            // TIMESTAMP columns arrive as "yyyy-MM-dd HH:mm:ss.S" strings;
+                            // convert to java.sql.Timestamp so JCC accepts them.
+                            if (timestampCols.contains(col.toUpperCase())) {
+                                try {
+                                    ps.setTimestamp(i + 1, java.sql.Timestamp.valueOf(str));
+                                } catch (IllegalArgumentException e) {
+                                    ps.setString(i + 1, truncateForColumn(col, str));
+                                }
+                            } else {
                                 ps.setString(i + 1, truncateForColumn(col, str));
                             }
                         } else {
-                            ps.setString(i + 1, truncateForColumn(col, str));
+                            ps.setObject(i + 1, val);
                         }
-                    } else {
-                        ps.setObject(i + 1, val);
                     }
+                    ps.executeUpdate();
+                } finally {
+                    for (InputStream s : openStreams) s.close();
                 }
-                ps.executeUpdate();
             }
             conn.commit();
         } catch (SQLException e) {
@@ -554,17 +658,6 @@ public class Db2TransferCli {
         } finally {
             conn.setAutoCommit(origAuto);
         }
-    }
-
-    /**
-     * Returns true if the string looks like a Db2 TIMESTAMP value:
-     * "yyyy-MM-dd HH:mm:ss" or "yyyy-MM-dd HH:mm:ss.S" (with optional fractional seconds).
-     * Timestamp.valueOf() accepts exactly this format.
-     */
-    private static boolean looksLikeTimestamp(String s) {
-        // Minimal check: "0000-00-00 00:00:00" = 19 chars, space at index 10
-        return s.length() >= 19 && s.charAt(4) == '-' && s.charAt(7) == '-'
-                && s.charAt(10) == ' ' && s.charAt(13) == ':' && s.charAt(16) == ':';
     }
 
     // -------------------------------------------------------------------------
