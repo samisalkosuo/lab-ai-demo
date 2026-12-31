@@ -14,6 +14,9 @@ Commands:
   db2-export [zipfile]              Export Db2 database to a .zip archive via running ingestion container
   db2-import <zipfile>              Import Db2 database from a .zip archive via running ingestion container
   db2-reset                         Drop all Db2 tables and recreate schema (WARNING: irreversible, all data deleted)
+  ocp-install [--skip-build]        Install the whole application to OpenShift (needs 'oc' logged in; see kubernetes/README.md)
+  ocp-status                        Show the OpenShift installation: UI URL, services, pods, volumes
+  ocp-uninstall [--yes]             Delete the OpenShift namespace with all resources and data
 
 Configuration is read from config.ini in the same directory as this script.
 config.ini is git-ignored so it is never overwritten by git pull.
@@ -24,11 +27,17 @@ To create it for the first time, copy config.ini.sample and fill in your values:
 
 import argparse
 import configparser
+import fnmatch
+import hashlib
 import json
 import os
+import re
+import shutil
 import socket
+import string
 import subprocess
 import sys
+import tarfile
 import tempfile
 import threading
 import time
@@ -47,12 +56,16 @@ SAMPLE_CONFIG_PATH = SCRIPT_DIR / "config.ini.sample"
 # Startup order for "start all" / "stop all"
 START_ORDER = ["db2", "openldap", "ollama", "docling", "speaches", "ingestion", "ui"]
 
+# OpenShift deployment (ocp-install / ocp-uninstall)
+OPENSHIFT_SECTION = "openshift"
+KUBERNETES_DIR = SCRIPT_DIR / "kubernetes"
+
 # ---------------------------------------------------------------------------
 # Config loader
 # ---------------------------------------------------------------------------
 
-def load_config() -> dict:
-    """Parse config.ini and return a dict of container specs keyed by section name."""
+def read_ini() -> configparser.ConfigParser:
+    """Read config.ini, or exit with an error if it does not exist."""
     if not CONFIG_PATH.exists():
         print(f"ERROR: config.ini not found: {CONFIG_PATH}", file=sys.stderr)
         print(
@@ -65,9 +78,17 @@ def load_config() -> dict:
 
     cp = configparser.ConfigParser()
     cp.read(CONFIG_PATH)
+    return cp
+
+
+def load_config() -> dict:
+    """Parse config.ini and return a dict of container specs keyed by section name."""
+    cp = read_ini()
 
     containers = {}
     for name in cp.sections():
+        if name == OPENSHIFT_SECTION:
+            continue  # cluster settings, not a container
         sec = cp[name]
         # Collect ENV_ prefixed keys → list of "VAR=value" strings
         env_vars = []
@@ -134,8 +155,8 @@ def ensure_network(spec: dict):
         print(f"Creating network '{network}' ...")
         subprocess.run([eng, "network", "create", network], check=True)
 
-
 def ensure_volumes(spec: dict):
+
     eng = engine(spec)
     for vol_spec in spec["volumes"]:
         vol_name = vol_spec.split(":")[0]
@@ -617,6 +638,339 @@ def cmd_db2_reset(config: dict):
 
 
 # ---------------------------------------------------------------------------
+# OpenShift install / uninstall
+# ---------------------------------------------------------------------------
+
+def check_oc():
+    """Exit with an error unless the oc client is installed and logged in."""
+    if shutil.which("oc") is None:
+        print("ERROR: 'oc' (OpenShift client) was not found in PATH. Install it and log in to your cluster.", file=sys.stderr)
+        sys.exit(1)
+    res = subprocess.run(["oc", "whoami"], capture_output=True, text=True)
+    if res.returncode != 0:
+        print("ERROR: 'oc' is not logged in to an OpenShift cluster. Run 'oc login' first.", file=sys.stderr)
+        if res.stderr.strip():
+            print(f"  {res.stderr.strip()}", file=sys.stderr)
+        sys.exit(1)
+
+
+def load_openshift_settings() -> dict:
+    """Read the optional [openshift] section of config.ini (defaults apply when absent)."""
+    cp = read_ini()
+
+    def get(key: str, default: str) -> str:
+        return cp.get(OPENSHIFT_SECTION, key, fallback=default).strip() or default
+
+    return {
+        "namespace": get("namespace", "aidemo"),
+        "storage_class": cp.get(OPENSHIFT_SECTION, "storage_class", fallback="").strip(),
+        "route_host": cp.get(OPENSHIFT_SECTION, "route_host", fallback="").strip(),
+        "get": get,
+    }
+
+
+def make_build_archive(context_path: Path, archive_path: Path) -> Path:
+    """Pack a build context into a .tar.gz, honoring .dockerignore (oc start-build --from-dir ignores it)."""
+    patterns = []
+    ignore_file = context_path / ".dockerignore"
+    if ignore_file.exists():
+        for line in ignore_file.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if line and not line.startswith(("#", "!")):
+                patterns.append(line.strip("/"))
+
+    def ignored(rel: str) -> bool:
+        return any(fnmatch.fnmatch(rel, p) or rel.startswith(p + "/") for p in patterns)
+
+    with tarfile.open(archive_path, "w:gz") as tar:
+        for root, dirs, files in os.walk(context_path):
+            rel_root = Path(root).relative_to(context_path).as_posix()
+            prefix = "" if rel_root == "." else rel_root + "/"
+            dirs[:] = [d for d in dirs if not ignored(prefix + d)]
+            for f in files:
+                if not ignored(prefix + f):
+                    tar.add(Path(root) / f, arcname=prefix + f)
+    print(f"  Build context archive: {archive_path.stat().st_size / 1024 / 1024:.1f} MB")
+    return archive_path
+
+
+def render_template(filename: str, values: dict) -> str:
+    """Fill a kubernetes/ template using string.Template (fails on a missing value)."""
+    text = (KUBERNETES_DIR / filename).read_text(encoding="utf-8")
+    return string.Template(text).substitute(values)
+
+
+def oc_apply(manifest: str, label: str):
+    """Apply a manifest with 'oc apply -f -'; exit on failure."""
+    print(f"  $ oc apply -f -   # {label}")
+    res = subprocess.run(["oc", "apply", "-f", "-"], input=manifest, text=True)
+    if res.returncode != 0:
+        print(f"ERROR: oc apply failed for {label} (exit {res.returncode}).", file=sys.stderr)
+        sys.exit(res.returncode)
+
+
+def oc_get(args: list) -> str | None:
+    """Run 'oc get ...' quietly; return stripped stdout, or None on failure."""
+    res = subprocess.run(["oc", "get"] + args, capture_output=True, text=True)
+    return res.stdout.strip() if res.returncode == 0 else None
+
+
+def k8s_name(value: str) -> str:
+    """Make a string usable as a Kubernetes resource name."""
+    return re.sub(r"[^a-z0-9-]", "-", value.lower())
+
+
+def container_ports(spec: dict) -> list:
+    """Container-side ports from PORTS entries such as '8080:8080' (the host side is ignored)."""
+    return [int(p.split(":")[-1].split("/")[0]) for p in spec["ports"]]
+
+
+def named_volumes(name: str, spec: dict) -> list:
+    """Return (volume_name, mount_path) for named volumes; host-path volumes are skipped."""
+    result = []
+    for v in spec["volumes"]:
+        parts = v.split(":")
+        src = parts[0]
+        if len(parts) < 2 or src.startswith(("/", ".", "~")) or len(src) == 1:
+            print(f"[{name}] WARNING: host-path volume '{v}' is not supported on OpenShift, skipped.")
+            continue
+        result.append((src, parts[1]))
+    return result
+
+
+def render_pvcs(name: str, spec: dict, ns: str, settings: dict) -> list:
+    manifests = []
+    for vol, _ in named_volumes(name, spec):
+        pvc_name = k8s_name(f"{spec['container_name']}-{vol}")
+        sc = settings["storage_class"]
+        manifests.append(render_template("pvc.yaml", {
+            "NAMESPACE": ns,
+            "NAME": spec["container_name"],
+            "PVC_NAME": pvc_name,
+            "STORAGE_CLASS_LINE": f"  storageClassName: {sc}" if sc else "",
+            "STORAGE_SIZE": settings["get"](f"{name}_storage", settings["get"]("default_storage", "10Gi")),
+        }))
+    return manifests
+
+
+def render_workload(name: str, spec: dict, ns: str, image: str, env_vars: list) -> str:
+    """Render Secret + Deployment + Service for one service."""
+    cname = spec["container_name"]
+    ports = container_ports(spec)
+    if not ports:
+        print(f"ERROR: [{name}] has no PORTS defined.", file=sys.stderr)
+        sys.exit(1)
+    vols = named_volumes(name, spec)
+
+    if env_vars:
+        pairs = [e.split("=", 1) for e in env_vars]
+        secret_data = "stringData:\n" + "\n".join(f"  {k}: {json.dumps(v)}" for k, v in pairs)
+    else:
+        secret_data = "stringData: {}"
+
+    if vols:
+        mounts = "          volumeMounts:\n" + "\n".join(
+            f"            - name: {k8s_name(v)}\n              mountPath: {path}" for v, path in vols
+        )
+        volumes = "      volumes:\n" + "\n".join(
+            f"        - name: {k8s_name(v)}\n          persistentVolumeClaim:\n            claimName: {k8s_name(f'{cname}-{v}')}"
+            for v, _ in vols
+        )
+    else:
+        mounts = volumes = ""
+
+    return render_template("workload.yaml", {
+        "NAMESPACE": ns,
+        "NAME": cname,
+        "IMAGE": image,
+        "CONFIG_HASH": hashlib.sha256("\n".join(env_vars).encode("utf-8")).hexdigest()[:16],
+        "SECRET_DATA": secret_data,
+        "SERVICE_ACCOUNT_LINE": f"      serviceAccountName: {cname}" if spec["privileged"] else "",
+        "SECURITY_CONTEXT": "          securityContext:\n            privileged: true" if spec["privileged"] else "",
+        "CONTAINER_PORTS": "\n".join(f"            - containerPort: {p}\n              name: port-{p}" for p in ports),
+        "SERVICE_PORTS": "\n".join(f"    - name: port-{p}\n      port: {p}\n      targetPort: {p}" for p in ports),
+        "PROBE_PORT": ports[0],
+        "VOLUME_MOUNTS": mounts,
+        "VOLUMES": volumes,
+    })
+
+
+def cmd_ocp_install(config: dict, skip_build: bool):
+    """Install the whole application to OpenShift (declarative; safe to re-run)."""
+    check_oc()
+    settings = load_openshift_settings()
+    ns = settings["namespace"]
+    names = [n for n in START_ORDER if n in config]
+    print(f"[ocp-install] Namespace: {ns}")
+
+    # 1. Namespace
+    oc_apply(render_template("namespace.yaml", {"NAMESPACE": ns}), "namespace")
+
+    # 2. ServiceAccounts with the privileged SCC (db2)
+    for n in names:
+        spec = config[n]
+        if spec["privileged"]:
+            sa = spec["container_name"]
+            oc_apply(render_template("serviceaccount.yaml", {"NAMESPACE": ns, "NAME": sa}), f"serviceaccount {sa}")
+            res = run(["oc", "adm", "policy", "add-scc-to-user", "privileged", "-z", sa, "-n", ns])
+            if res.returncode != 0:
+                print("ERROR: could not grant the 'privileged' SCC (cluster-admin is required).", file=sys.stderr)
+                sys.exit(res.returncode)
+
+    # 3. Build images in the cluster; resolve the image reference of every service
+    images = {n: config[n]["image"] for n in names}
+    for n in names:
+        spec = config[n]
+        if not spec["build_context"]:
+            continue
+        cname = spec["container_name"]
+        context_path = REPO_ROOT / spec["build_context"]
+        if not context_path.exists():
+            print(f"ERROR: build context path does not exist: {context_path}", file=sys.stderr)
+            sys.exit(1)
+        oc_apply(
+            render_template("imagestream-buildconfig.yaml", {"NAMESPACE": ns, "NAME": cname}),
+            f"imagestream/buildconfig {cname}",
+        )
+        if not skip_build:
+            print(f"[{n}] Building image in the cluster from {context_path} ...")
+            with tempfile.TemporaryDirectory() as tmp:
+                archive = make_build_archive(context_path, Path(tmp) / f"{cname}.tar.gz")
+                res = run(["oc", "start-build", cname, "-n", ns, f"--from-archive={archive}", "--follow", "--wait"])
+            if res.returncode != 0:
+                print(f"ERROR: build of '{n}' failed (exit {res.returncode}).", file=sys.stderr)
+                sys.exit(res.returncode)
+        ref = oc_get([f"istag/{cname}:latest", "-n", ns, "-o", "jsonpath={.image.dockerImageReference}"])
+        if not ref:
+            print(f"ERROR: image '{cname}:latest' not found in namespace '{ns}'. Run without --skip-build.", file=sys.stderr)
+            sys.exit(1)
+        images[n] = ref
+
+    # 4. Route for the UI; AUTH_URL must be the Route URL
+    auth_url = None
+    if "ui" in config:
+        ui = config["ui"]
+        host = settings["route_host"]
+        route = render_template("route.yaml", {
+            "NAMESPACE": ns,
+            "NAME": ui["container_name"],
+            "ROUTE_HOST_LINE": f"  host: {host}" if host else "",
+            "TARGET_PORT": f"port-{container_ports(ui)[0]}",
+        })
+        oc_apply(route, "route ui")
+        host = oc_get(["route", ui["container_name"], "-n", ns, "-o", "jsonpath={.spec.host}"])
+        if not host:
+            print("ERROR: could not read the Route host.", file=sys.stderr)
+            sys.exit(1)
+        auth_url = f"https://{host}"
+
+    # 5. Storage and workloads
+    for n in names:
+        spec = config[n]
+        env_vars = list(spec["env_vars"])
+        if n == "ui" and auth_url:
+            env_vars = [e for e in env_vars if not e.startswith("AUTH_URL=")] + [f"AUTH_URL={auth_url}"]
+        for pvc in render_pvcs(n, spec, ns, settings):
+            oc_apply(pvc, f"pvc {n}")
+        oc_apply(render_workload(n, spec, ns, images[n], env_vars), f"workload {n}")
+
+    # 6. Wait for the rollouts in dependency order
+    for n in names:
+        cname = config[n]["container_name"]
+        print(f"[{n}] Waiting for rollout ...")
+        res = run(["oc", "rollout", "status", f"deployment/{cname}", "-n", ns, "--timeout=30m"])
+        if res.returncode != 0:
+            print(f"ERROR: rollout of '{n}' did not complete. Check: oc get pods -n {ns}", file=sys.stderr)
+            sys.exit(res.returncode)
+
+    print("\n[ocp-install] Done.")
+    if auth_url:
+        print(f"[ocp-install] UI: {auth_url}")
+
+
+def cmd_ocp_status(config: dict):
+    """Show the UI URL and the state of services, pods and volumes in the OpenShift namespace."""
+    check_oc()
+    ns = load_openshift_settings()["namespace"]
+
+    if oc_get(["namespace", ns, "-o", "name"]) is None:
+        print(f"Namespace '{ns}' does not exist. Run 'aidemo.py ocp-install' to install.")
+        return
+
+    print(f"Namespace: {ns}")
+    print(f"Cluster:   {subprocess.run(['oc', 'whoami', '--show-server'], capture_output=True, text=True).stdout.strip()}")
+
+    deployments = {}
+    raw = oc_get(["deployments", "-n", ns, "-o", "json"])
+    if raw:
+        for d in json.loads(raw)["items"]:
+            deployments[d["metadata"]["name"]] = d
+
+    rows = []
+    for n in START_ORDER:
+        if n not in config:
+            continue
+        cname = config[n]["container_name"]
+        d = deployments.get(cname)
+        if d:
+            ready = f"{d['status'].get('readyReplicas', 0)}/{d['spec']['replicas']}"
+            image = d["spec"]["template"]["spec"]["containers"][0]["image"]
+            image = image.split("@")[0].rsplit("/", 1)[-1] if "@" in image else image
+        else:
+            ready, image = "not deployed", ""
+        ports = ", ".join(str(p) for p in container_ports(config[n]))
+        rows.append((n, cname, ready, ports, image))
+
+    header = ("SERVICE", "NAME", "READY", "PORTS", "IMAGE")
+    widths = [max(len(str(r[i])) for r in rows + [header]) + 2 for i in range(len(header))]
+    print()
+    for r in [header] + rows:
+        print("".join(str(c).ljust(w) for c, w in zip(r, widths)).rstrip())
+
+    print("\nPods:", flush=True)
+    subprocess.run(["oc", "get", "pods", "-n", ns, "--field-selector=status.phase!=Succeeded"])
+    print("\nVolumes:", flush=True)
+    subprocess.run(["oc", "get", "pvc", "-n", ns])
+    if "ui" in config:
+        host = oc_get(["route", config["ui"]["container_name"], "-n", ns, "-o", "jsonpath={.spec.host}"])
+        print()
+        print(f"UI URL:    {'https://' + host if host else 'not found'}")
+        print()
+
+
+def cmd_ocp_uninstall(config: dict, assume_yes: bool):
+    """Delete the whole namespace (all resources, PVCs and data) and the SCC bindings."""
+    check_oc()
+    ns = load_openshift_settings()["namespace"]
+
+    if oc_get(["namespace", ns, "-o", "name"]) is None:
+        print(f"[ocp-uninstall] Namespace '{ns}' does not exist. Nothing to do.")
+        return
+    labeled = oc_get(["namespaces", "-l", "app.kubernetes.io/part-of=aidemo", "-o", "name"]) or ""
+    if f"namespace/{ns}" not in labeled.split():
+        print(f"ERROR: namespace '{ns}' was not created by ocp-install (label app.kubernetes.io/part-of=aidemo is missing). Refusing to delete it.", file=sys.stderr)
+        sys.exit(1)
+
+    print(f"\n[ocp-uninstall] WARNING: This deletes namespace '{ns}' with ALL resources, volumes and data.")
+    if not assume_yes:
+        answer = input("[ocp-uninstall] Are you sure? [y/N]: ").strip().lower()
+        if answer not in ("y", "yes"):
+            print("[ocp-uninstall] Aborted.")
+            sys.exit(0)
+
+    for n in START_ORDER:
+        if n in config and config[n]["privileged"]:
+            run(["oc", "adm", "policy", "remove-scc-from-user", "privileged", "-z", config[n]["container_name"], "-n", ns])
+
+    res = run(["oc", "delete", "namespace", ns, "--wait=true"])
+    if res.returncode != 0:
+        print(f"ERROR: could not delete namespace '{ns}' (exit {res.returncode}).", file=sys.stderr)
+        sys.exit(res.returncode)
+    print("[ocp-uninstall] Done.")
+
+
+
+# ---------------------------------------------------------------------------
 # Argument parsing
 # ---------------------------------------------------------------------------
 
@@ -695,6 +1049,27 @@ def parse_args():
         help="Drop all Db2 tables and recreate schema via running ingestion container (WARNING: irreversible)",
     )
 
+    # ocp-install
+    p_ocp_install = sub.add_parser(
+        "ocp-install",
+        help="Install the whole application to OpenShift (build images, apply kubernetes/ templates from config.ini)",
+    )
+    p_ocp_install.add_argument(
+        "--skip-build",
+        action="store_true",
+        help="Do not rebuild the ui and ingestion images; reuse the images already in the cluster",
+    )
+
+    # ocp-status
+    sub.add_parser("ocp-status", help="Show the OpenShift installation: UI URL, services, pods, volumes")
+
+    # ocp-uninstall
+    p_ocp_uninstall = sub.add_parser(
+        "ocp-uninstall",
+        help="Delete the OpenShift namespace with all resources, volumes and data (WARNING: irreversible)",
+    )
+    p_ocp_uninstall.add_argument("--yes", action="store_true", help="Do not ask for confirmation")
+
     return parser.parse_args()
 
 
@@ -772,6 +1147,15 @@ def main():
 
     elif args.command == "db2-reset":
         cmd_db2_reset(config)
+
+    elif args.command == "ocp-install":
+        cmd_ocp_install(config, args.skip_build)
+
+    elif args.command == "ocp-status":
+        cmd_ocp_status(config)
+
+    elif args.command == "ocp-uninstall":
+        cmd_ocp_uninstall(config, args.yes)
 
 
 if __name__ == "__main__":

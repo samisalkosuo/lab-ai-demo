@@ -1,0 +1,21 @@
+apiVersion: route.openshift.io/v1
+kind: Route
+metadata:
+  name: ${NAME}
+  namespace: ${NAMESPACE}
+  labels:
+    app.kubernetes.io/name: ${NAME}
+    app.kubernetes.io/part-of: aidemo
+  annotations:
+    # Document uploads and LLM answers can take a long time.
+    haproxy.router.openshift.io/timeout: 600s
+spec:
+${ROUTE_HOST_LINE}
+  to:
+    kind: Service
+    name: ${NAME}
+  port:
+    targetPort: ${TARGET_PORT}
+  tls:
+    termination: edge
+    insecureEdgeTerminationPolicy: Redirect

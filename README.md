@@ -112,6 +112,9 @@ Prerequisites: Python 3 and Podman (default) or Docker. Set `ENGINE` in `config.
 | `db2-export [file.zip]` | Export the Db2 data through the running ingestion container to a zip file. |
 | `db2-import <file.zip>` | Import a zip created by `db2-export`. |
 | `db2-reset` | Drop all tables and recreate the schema. Asks for confirmation. Deletes all data. |
+| `ocp-install [--skip-build]` | Install everything to OpenShift (needs `oc`, logged in). See [`kubernetes/README.md`](kubernetes/README.md). |
+| `ocp-status` | Show the OpenShift installation: UI URL, services, pods and volumes. |
+| `ocp-uninstall [--yes]` | Delete the OpenShift namespace with all resources and data. Asks for confirmation. |
 
 The `db2-*` commands need the `ingestion` container to be running. Explore documents and transcripts are not part of the export (see [`ingestion-openliberty/README.md`](ingestion-openliberty/README.md)).
 
@@ -121,6 +124,7 @@ The `db2-*` commands need the `ingestion` container to be running. Explore docum
 
 - One section per container: `[db2]`, `[ollama]`, `[docling]`, `[speaches]`, `[openldap]`, `[ingestion]`, `[ui]`.
 - `[DEFAULT]` holds `NETWORK` and `ENGINE`, which every section inherits.
+- The optional `[openshift]` section holds settings for `ocp-install` only (namespace, storage, route host).
 - Keys per section: `IMAGE`, `CONTAINER_NAME`, `PORTS`, `VOLUMES`, `NETWORK`, `PRIVILEGED`, `DEVICE`, `BUILD_CONTEXT`. `PORTS` and `VOLUMES` are comma-separated lists.
 - Every key that starts with `ENV_` becomes an environment variable in the container (`ENV_DB2_HOST=db2server` sets `DB2_HOST`).
 
@@ -146,6 +150,7 @@ All UI text lives in `ui/messages/<locale>.json`. Hardcoding UI text is not allo
 | Document | Content |
 |---|---|
 | [`ARCHITECTURE.md`](ARCHITECTURE.md) | Component architecture, data model, key flows, configuration reference |
+| [`kubernetes/README.md`](kubernetes/README.md) | Deploying to OpenShift with `ocp-install` and `ocp-uninstall` |
 | [`ui/README.md`](ui/README.md) | UI features, RAG chat behaviour, Analyze scope, demo script |
 | [`ingestion-openliberty/README.md`](ingestion-openliberty/README.md) | Ingestion API endpoints, filter whitelist, Explore documents, Db2 export and import |
 | [`ui/messages/README.md`](ui/messages/README.md) | Adding and maintaining UI translations |
