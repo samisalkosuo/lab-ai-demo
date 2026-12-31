@@ -621,6 +621,7 @@
     "processingStarted": "Document upload started in the background.",
     "generateDocument": "Generate document",
     "generationStarted": "Document generation started in the background.",
+    "seedingProgress": "Loading sample documents: {kb} ({done} of {total})",
     "processingSuccess": "\"{filename}\" was successfully indexed ({count, plural, one {# chunk} other {# chunks}}).",
     "processingError": "Failed to process \"{filename}\": {error}"
   },

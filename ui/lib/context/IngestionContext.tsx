@@ -27,6 +27,7 @@ import type {
   CurrentIngestionJob,
   IngestionStatusResponse,
   LastIngestionJob,
+  SeedingProgress,
 } from "@/lib/ingestion/jobManager";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
@@ -48,6 +49,8 @@ interface IngestionContextValue {
   currentJob: IngestionJob | null;
   /** The most recently completed job (success or failure), if any. */
   lastJob: LastCompletedJob | null;
+  /** Progress of the automatic sample-document seeding, while it runs. */
+  seeding: SeedingProgress | null;
   /** Notification to show to the user, if any. */
   bannerNotification: BannerNotification | null;
   /** Hide the current notification. */
@@ -78,6 +81,7 @@ const IngestionContext = createContext<IngestionContextValue>({
   isProcessing: false,
   currentJob: null,
   lastJob: null,
+  seeding: null,
   bannerNotification: null,
   dismissNotification: () => {},
   refreshStatus: async () => {},
@@ -94,11 +98,13 @@ export function IngestionProvider({ children }: { children: React.ReactNode }) {
   const [isProcessing, setIsProcessing] = useState(false);
   const [currentJob, setCurrentJob] = useState<IngestionJob | null>(null);
   const [lastJob, setLastJob] = useState<LastCompletedJob | null>(null);
+  const [seeding, setSeeding] = useState<SeedingProgress | null>(null);
   const [bannerNotification, setBannerNotification] =
     useState<BannerNotification | null>(null);
 
   const tRef = useRef(t);
   const sessionUserRef = useRef(sessionUser);
+  /** True while a job runs or the sample seeding is active; selects the fast poll interval. */
   const isProcessingRef = useRef(false);
   /** completedAt of the last job already handled; undefined until first fetch. */
   const seenCompletedAtRef = useRef<string | null | undefined>(undefined);
@@ -132,10 +138,11 @@ export function IngestionProvider({ children }: { children: React.ReactNode }) {
       if (!res.ok) return;
       const status = (await res.json()) as IngestionStatusResponse;
 
-      isProcessingRef.current = status.isProcessing;
+      isProcessingRef.current = status.isProcessing || status.seeding !== null;
       setIsProcessing(status.isProcessing);
       setCurrentJob(status.currentJob);
       setLastJob(status.lastJob);
+      setSeeding(status.seeding);
 
       const completedAt = status.lastJob?.completedAt ?? null;
       const previous = seenCompletedAtRef.current;
@@ -230,6 +237,7 @@ export function IngestionProvider({ children }: { children: React.ReactNode }) {
       isProcessing,
       currentJob,
       lastJob,
+      seeding,
       bannerNotification,
       dismissNotification,
       refreshStatus,
@@ -240,6 +248,7 @@ export function IngestionProvider({ children }: { children: React.ReactNode }) {
       isProcessing,
       currentJob,
       lastJob,
+      seeding,
       bannerNotification,
       dismissNotification,
       refreshStatus,
@@ -258,7 +267,7 @@ export function IngestionProvider({ children }: { children: React.ReactNode }) {
     <IngestionContext.Provider value={value}>
       {children}
       {bannerNotification && (
-        <div className="fixed top-16 left-1/2 z-50 w-full max-w-md -translate-x-1/2 px-4">
+        <div className="fixed top-16 left-1/2 z-50 flex w-full max-w-md -translate-x-1/2 flex-col gap-2 px-4">
           {/* Clicking the banner dismisses it */}
           <button
             type="button"

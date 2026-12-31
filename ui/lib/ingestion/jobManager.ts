@@ -52,11 +52,23 @@ export interface LastIngestionJob {
   completedAt: string;
 }
 
+/** Progress of the automatic sample-document seeding, within the KB being filled. */
+export interface SeedingProgress {
+  kbId: string;
+  docsDone: number;
+  docsTotal: number;
+}
+
 export interface IngestionStatusResponse {
   isProcessing: boolean;
   currentJob: CurrentIngestionJob | null;
   lastJob: LastIngestionJob | null;
+  /** Set while the sample documents are being seeded (also between two documents). */
+  seeding: SeedingProgress | null;
 }
+
+/** Initiator recorded for jobs started by the automatic seeding. */
+export const SEEDING_INITIATOR = "system";
 
 const DEFAULT_METADATA = {
   title: null,
@@ -79,6 +91,7 @@ const GENERATION_MAX_TOKENS = 4096;
 export class IngestionJobManager {
   private currentJob: CurrentIngestionJob | null = null;
   private lastJob: LastIngestionJob | null = null;
+  private seeding: SeedingProgress | null = null;
 
   public isProcessing(): boolean {
     return this.currentJob !== null && this.currentJob.status === "running";
@@ -89,7 +102,61 @@ export class IngestionJobManager {
       isProcessing: this.isProcessing(),
       currentJob: this.currentJob ? { ...this.currentJob } : null,
       lastJob: this.lastJob ? { ...this.lastJob } : null,
+      seeding: this.seeding ? { ...this.seeding } : null,
     };
+  }
+
+  /** Set (or clear with null) the progress of the automatic sample-document seeding. */
+  public setSeeding(progress: SeedingProgress | null): void {
+    this.seeding = progress ? { ...progress } : null;
+  }
+
+  /**
+   * Ingest one sample document through the typed endpoint, holding the global job lock
+   * for its duration. Resolves with `busy` when another job is running (the caller retries).
+   * Network and HTTP errors are thrown to the caller; they are not recorded as `lastJob`.
+   */
+  public async runSeedDocument(
+    kbId: string,
+    endpoint: TypedIngestEndpoint,
+    file: File,
+    metadataJson: string
+  ): Promise<{ busy: true } | { busy: false; chunkCount: number }> {
+    if (this.isProcessing()) {
+      return { busy: true };
+    }
+
+    const job: CurrentIngestionJob = {
+      id: `seed-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`,
+      filename: file.name,
+      kbId,
+      startedAt: new Date().toISOString(),
+      status: "running",
+      stage: "indexing",
+      initiatedBy: SEEDING_INITIATOR,
+    };
+    this.currentJob = job;
+
+    try {
+      const form = new FormData();
+      form.append("file", file);
+      form.append("metadata", metadataJson);
+      const result = await ingestTypedDocument(endpoint, form);
+
+      this.lastJob = {
+        success: true,
+        filename: job.filename,
+        kbId,
+        chunkCount: result.chunk_count,
+        initiatedBy: SEEDING_INITIATOR,
+        completedAt: new Date().toISOString(),
+      };
+      return { busy: false, chunkCount: result.chunk_count };
+    } finally {
+      if (this.currentJob?.id === job.id) {
+        this.currentJob = null;
+      }
+    }
   }
 
   public startJob(
@@ -323,6 +390,7 @@ export class IngestionJobManager {
   public reset(): void {
     this.currentJob = null;
     this.lastJob = null;
+    this.seeding = null;
   }
 }
 

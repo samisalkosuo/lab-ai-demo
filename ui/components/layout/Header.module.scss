@@ -92,6 +92,10 @@
   white-space: nowrap;
 }
 
+.badgeTextWide {
+  max-inline-size: 24rem;
+}
+
 .tooltipLines span {
   display: block;
 }

@@ -1,7 +1,8 @@
 "use client";
 
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import type { KnowledgeBase } from "@/lib/ingestion/client";
+import { useIngestion } from "@/lib/context/IngestionContext";
 
 export interface UseKnowledgeBasesResult {
   knowledgeBases: KnowledgeBase[];
@@ -15,6 +16,9 @@ export function useKnowledgeBases(): UseKnowledgeBasesResult {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [tick, setTick] = useState(0);
+  const { onIngestionComplete } = useIngestion();
+  /** Set by an ingestion completion: reload without showing the loading state. */
+  const silentReloadRef = useRef(false);
 
   const reload = useCallback(() => setTick((n) => n + 1), []);
 
@@ -24,9 +28,19 @@ export function useKnowledgeBases(): UseKnowledgeBasesResult {
     return () => window.removeEventListener("kb-changed", handleKbChange);
   }, [reload]);
 
+  // Keep document counts current while documents are ingested (for example the sample seeding).
+  useEffect(() => {
+    return onIngestionComplete(() => {
+      silentReloadRef.current = true;
+      reload();
+    });
+  }, [onIngestionComplete, reload]);
+
   useEffect(() => {
     let cancelled = false;
-    setLoading(true);
+    const silent = silentReloadRef.current;
+    silentReloadRef.current = false;
+    if (!silent) setLoading(true);
     setError(null);
 
     fetch("/api/knowledge-bases")

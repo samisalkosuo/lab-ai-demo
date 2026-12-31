@@ -117,6 +117,32 @@ function ProcessingBadge({ username }: { username: string | null }) {
   );
 }
 
+/** Shown to every user while the automatic sample-document seeding runs. */
+function SeedingBadge() {
+  const t = useTranslations("knowledgeBases");
+  const tc = useTranslations("common");
+  const { seeding } = useIngestion();
+
+  if (!seeding) return null;
+
+  const text = t("seedingProgress", {
+    kb: tc(`knowledgeBases.${seeding.kbId}` as Parameters<typeof tc>[0]),
+    done: seeding.docsDone,
+    total: seeding.docsTotal,
+  });
+
+  return (
+    <Tooltip description={text} align="bottom">
+      <button type="button" className={`${styles.badge} ${styles.badgeInfo}`}>
+        <InProgress size={16} className={styles.spin} aria-hidden="true" />
+        <span className={`${styles.badgeText} ${styles.badgeTextWide}`}>
+          {text}
+        </span>
+      </button>
+    </Tooltip>
+  );
+}
+
 interface HeaderProps {
   /** Logged-in username, passed from the server layout. Null if not authenticated. */
   username: string | null;
@@ -151,6 +177,7 @@ export function Header({
           {title}
         </HeaderName>
         <HeaderGlobalBar className={styles.globalBar}>
+          <SeedingBadge />
           <ProcessingBadge username={username} />
           <HealthBadge />
           <div className={styles.divider} aria-hidden="true" />

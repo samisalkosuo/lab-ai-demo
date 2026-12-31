@@ -40,6 +40,9 @@ COPY --from=builder --chown=nextjs:nodejs /app/.next/standalone ./
 COPY --from=builder --chown=nextjs:nodejs /app/.next/static ./.next/static
 # Copy public assets
 COPY --from=builder --chown=nextjs:nodejs /app/public ./public
+# Sample documents ingested into the built-in knowledge bases on first start.
+# Not part of the standalone trace, so they are copied explicitly.
+COPY --from=builder --chown=nextjs:nodejs /app/sample-documents ./sample-documents
 
 USER nextjs
 

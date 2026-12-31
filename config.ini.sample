@@ -129,6 +129,8 @@ PORTS=3000:3000
 ENV_INGESTION_API_URL=http://ingestion-openliberty:9080
 ENV_SPEACHES_URL=http://speaches-server:8000
 ENV_MAX_UPLOAD_SIZE_MB=500
+# Ingest the sample documents on first start (only if all 5 built-in Knowledge Bases are empty). Set to false to disable.
+ENV_SEED_SAMPLE_DOCUMENTS=true
 ENV_LLM_PROVIDER=ollama
 ENV_OLLAMA_URL=http://ollama-server:8080
 ENV_OLLAMA_AUTH=admin:<ollama-server-password>

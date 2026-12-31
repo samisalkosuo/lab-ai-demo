@@ -621,6 +621,7 @@
     "processingStarted": "Asiakirjan lataus aloitettiin taustalla.",
     "generateDocument": "Luo asiakirja",
     "generationStarted": "Asiakirjan luonti aloitettiin taustalla.",
+    "seedingProgress": "Ladataan esimerkkiasiakirjoja: {kb} ({done}/{total})",
     "processingSuccess": "\"{filename}\" indeksoitiin onnistuneesti ({count, plural, one {# osio} other {# osiota}}).",
     "processingError": "Asiakirjan \"{filename}\" käsittely epäonnistui: {error}"
   },

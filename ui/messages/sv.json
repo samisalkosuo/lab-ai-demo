@@ -621,6 +621,7 @@
     "processingStarted": "Dokumentuppladdning startades i bakgrunden.",
     "generateDocument": "Generera dokument",
     "generationStarted": "Dokumentgenerering startades i bakgrunden.",
+    "seedingProgress": "Läser in exempeldokument: {kb} ({done} av {total})",
     "processingSuccess": "\"{filename}\" indexerades framgångsrikt ({count, plural, one {# segment} other {# segment}}).",
     "processingError": "Kunde inte bearbeta \"{filename}\": {error}"
   },

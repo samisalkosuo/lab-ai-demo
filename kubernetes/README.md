@@ -59,6 +59,7 @@ The `[openshift]` section of `config.ini` (all keys optional, see `config.ini.sa
 
 ## Notes
 
+- On first start the UI pod ingests the 50 sample documents baked into its image, one Knowledge Base after another. It runs only when all 5 built-in Knowledge Bases are empty, and it waits for the Ingestion API and the embedding model, so it can begin only after Ollama has pulled the models. It does not resume after a partial run. Set `ENV_SEED_SAMPLE_DOCUMENTS=false` in the `[ui]` section of `config.ini` to disable it. Progress is in the UI pod log (`oc logs deploy/aidemo-ui`) and in the banner in the UI.
 - Db2 and Ollama can take several minutes to start. `ocp-install` waits up to 30 minutes per service. The `ingestion` pod may restart a few times until Db2 accepts connections.
 - Images from other registries are pulled by the cluster, so the cluster needs access to docker.io, quay.io and icr.io.
 - OpenShift runs containers with a random user ID unless an SCC says otherwise. Third-party images that need a fixed user may need extra settings.

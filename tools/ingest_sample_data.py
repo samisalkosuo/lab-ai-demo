@@ -7,15 +7,15 @@ Iterates over all type subdirectories under the given external directory, parses
 document and its metadata to the corresponding typed REST API endpoint defined
 in the ingestion API's OpenAPI spec (`/openapi` on the ingestion service).
 
-Each type subdirectory must contain a `metadata.json` and a `docs/` subdirectory.
-The `"document"` field in each metadata record must be a path relative to the
-type subdirectory (e.g. `"docs/building_inspection_01.md"`).
+Each type subdirectory must contain a `metadata.json` and the document files it
+lists. The `"document"` field in each metadata record is the file name of a
+document in the same subdirectory (e.g. `"building_inspections_granite_en-xxx.md"`).
 
 Usage:
     python tools/ingest_sample_data.py <external_dir>
 
 Example:
-    python tools/ingest_sample_data.py /data/reports-by-llm
+    python tools/ingest_sample_data.py ui/sample-documents
 """
 
 import argparse
@@ -167,7 +167,7 @@ def main() -> None:
         "external_dir",
         help=(
             "Path to the external directory containing type subdirectories. "
-            "Each subdirectory must have a metadata.json and a docs/ folder."
+            "Each subdirectory must have a metadata.json and the document files it lists."
         ),
     )
     args = parser.parse_args()

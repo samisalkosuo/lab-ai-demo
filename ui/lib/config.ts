@@ -59,6 +59,12 @@ export const LLM_RAG_ANALYZE_MAX_TOKENS  = optionalInt("LLM_RAG_ANALYZE_MAX_TOKE
 // ─── Upload Limits ────────────────────────────────────────────────────────────
 export const MAX_UPLOAD_SIZE_MB = optionalInt("MAX_UPLOAD_SIZE_MB", 500);
 
+// ─── Sample documents ─────────────────────────────────────────────────────────
+// When true (default), the UI ingests the bundled sample documents into the five
+// built-in Knowledge Bases on startup if all of them are empty.
+export const SEED_SAMPLE_DOCUMENTS =
+  optional("SEED_SAMPLE_DOCUMENTS", "true").trim().toLowerCase() !== "false";
+
 // ─── UI ───────────────────────────────────────────────────────────────────────
 // NEXT_PUBLIC_ prefix makes this available to the browser too
 // but we also re-export it here for completeness

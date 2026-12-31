@@ -140,6 +140,7 @@ overridden. All other LDAP values default to the container lab network settings.
 |----------|-------------|---------|
 | `INGESTION_API_URL` | Base URL of the Ingestion API | `http://localhost:8000` |
 | `NEXT_PUBLIC_APP_TITLE` | Browser tab title | `AI Demo` |
+| `SEED_SAMPLE_DOCUMENTS` | On startup, ingest the documents in `sample-documents/` if all 5 built-in Knowledge Bases are empty. Set to `false` to disable | `true` |
 
 ### Auth / LDAP
 

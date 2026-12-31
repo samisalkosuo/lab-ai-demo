@@ -621,6 +621,7 @@
     "processingStarted": "Dokumentopplasting startet i bakgrunnen.",
     "generateDocument": "Generer dokument",
     "generationStarted": "Dokumentgenerering startet i bakgrunnen.",
+    "seedingProgress": "Laster inn eksempeldokumenter: {kb} ({done} av {total})",
     "processingSuccess": "\"{filename}\" ble indeksert ({count, plural, one {# segment} other {# segmenter}}).",
     "processingError": "Kunne ikke behandle \"{filename}\": {error}"
   },
