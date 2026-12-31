@@ -169,6 +169,19 @@ public class Db2Store {
     @Inject
     private AppConfig config;
 
+    @Inject
+    private SchemaInit schemaInit;
+
+    /**
+     * Opens a connection after making sure the Db2 schema exists. Db2 may have been unreachable
+     * when the schema was first initialized; this retries that (cheaply, when already ready).
+     */
+    private Connection connection() throws SQLException {
+        if (schemaInit != null) {
+            schemaInit.ensureSchema();
+        }
+        return ds.getConnection();
+    }
 
     private int getEmbeddingDimension() {
         return (config != null) ? config.getEmbeddingDimension() : 4096;
@@ -184,7 +197,7 @@ public class Db2Store {
         }
 
         String callSql = "{call INSERT_CHUNK(?,?,?,?,?,?,?)}";
-        try (Connection conn = ds.getConnection()) {
+        try (Connection conn = connection()) {
             boolean autoCommit = conn.getAutoCommit();
             conn.setAutoCommit(false);
             try (CallableStatement stmt = conn.prepareCall(callSql)) {
@@ -253,7 +266,7 @@ public class Db2Store {
             INSERT INTO DOC_GENERIC (DOCUMENT_ID, DOCUMENT_NAME, CATEGORY, METADATA)
             VALUES (?, ?, ?, ?)
             """;
-        try (Connection conn = ds.getConnection();
+        try (Connection conn = connection();
              PreparedStatement ps = conn.prepareStatement(sql)) {
             String metadataJson = "{}";
             if (record.metadata() != null) {
@@ -282,7 +295,7 @@ public class Db2Store {
                 PRIMARY_MATERIALS, TITLE, SUMMARY, METADATA_EMBEDDING
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, VECTOR(CAST(? AS CLOB(64K)), %d, FLOAT32))
             """.formatted(getEmbeddingDimension());
-        try (Connection conn = ds.getConnection();
+        try (Connection conn = connection();
              PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, truncate(documentId, 36));
             ps.setString(2, truncate(meta.document() != null ? meta.document() : documentId, 256));
@@ -320,7 +333,7 @@ public class Db2Store {
                 PATIENT_GENDER, SEVERITY_LEVEL, TITLE, SUMMARY, METADATA_EMBEDDING
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, VECTOR(CAST(? AS CLOB(64K)), %d, FLOAT32))
             """.formatted(getEmbeddingDimension());
-        try (Connection conn = ds.getConnection();
+        try (Connection conn = connection();
              PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, truncate(documentId, 36));
             ps.setString(2, truncate(meta.document() != null ? meta.document() : documentId, 256));
@@ -351,7 +364,7 @@ public class Db2Store {
                 TITLE, SUMMARY, METADATA_EMBEDDING
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, VECTOR(CAST(? AS CLOB(64K)), %d, FLOAT32))
             """.formatted(getEmbeddingDimension());
-        try (Connection conn = ds.getConnection();
+        try (Connection conn = connection();
              PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, truncate(documentId, 36));
             ps.setString(2, truncate(meta.document() != null ? meta.document() : documentId, 256));
@@ -384,7 +397,7 @@ public class Db2Store {
                 TITLE, SUMMARY, METADATA_EMBEDDING
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, VECTOR(CAST(? AS CLOB(64K)), %d, FLOAT32))
             """.formatted(getEmbeddingDimension());
-        try (Connection conn = ds.getConnection();
+        try (Connection conn = connection();
              PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, truncate(documentId, 36));
             ps.setString(2, truncate(meta.document() != null ? meta.document() : documentId, 256));
@@ -414,7 +427,7 @@ public class Db2Store {
                 TITLE, SUMMARY, METADATA_EMBEDDING
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, VECTOR(CAST(? AS CLOB(64K)), %d, FLOAT32))
             """.formatted(getEmbeddingDimension());
-        try (Connection conn = ds.getConnection();
+        try (Connection conn = connection();
              PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, truncate(documentId, 36));
             ps.setString(2, truncate(meta.document() != null ? meta.document() : documentId, 256));
@@ -452,7 +465,7 @@ public class Db2Store {
                 PERSONS_MENTIONED, METADATA_EMBEDDING
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, VECTOR(CAST(? AS CLOB(64K)), %d, FLOAT32))
             """.formatted(getEmbeddingDimension());
-        try (Connection conn = ds.getConnection();
+        try (Connection conn = connection();
              PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, truncate(documentId, 36));
             ps.setString(2, truncate(documentName != null ? documentName : documentId, 256));
@@ -527,15 +540,8 @@ public class Db2Store {
         boolean filterByUser = user != null && !user.isBlank();
         StringBuilder sql = new StringBuilder("""
             SELECT kb.ID, kb.SLUG, kb.NAME, kb.DESCRIPTION, kb.STORED_CATEGORY, kb.ICON,
-                   kb.IS_SEEDED, kb.IS_SHARED, kb.CREATED_BY, kb.CREATED_AT,
-                   COALESCE(doc_counts.doc_count, 0) AS DOCUMENT_COUNT
+                   kb.IS_SEEDED, kb.IS_SHARED, kb.CREATED_BY, kb.CREATED_AT
             FROM KNOWLEDGE_BASES kb
-            LEFT JOIN (
-                SELECT JSON_VALUE(METADATA, '$.category' RETURNING VARCHAR(128)) AS category,
-                       COUNT(DISTINCT DOCUMENT_ID) AS doc_count
-                FROM DOCUMENT_CHUNKS
-                GROUP BY JSON_VALUE(METADATA, '$.category' RETURNING VARCHAR(128))
-            ) doc_counts ON kb.STORED_CATEGORY = doc_counts.category
             """);
         if (filterByUser) {
             sql.append(" WHERE kb.IS_SEEDED = 1 OR kb.IS_SHARED = 1 OR kb.CREATED_BY = ?\n");
@@ -543,15 +549,20 @@ public class Db2Store {
         sql.append(" ORDER BY kb.IS_SEEDED DESC, kb.NAME ASC");
 
         List<KnowledgeBaseRecord> result = new ArrayList<>();
-        try (Connection conn = ds.getConnection();
-             PreparedStatement ps = conn.prepareStatement(sql.toString())) {
-            if (filterByUser) {
-                ps.setString(1, user);
-            }
-            try (ResultSet rs = ps.executeQuery()) {
-                while (rs.next()) {
-                    result.add(mapKnowledgeBase(rs));
+        try (Connection conn = connection()) {
+            try (PreparedStatement ps = conn.prepareStatement(sql.toString())) {
+                if (filterByUser) {
+                    ps.setString(1, user);
                 }
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) {
+                        result.add(mapKnowledgeBase(rs));
+                    }
+                }
+            }
+            if (!result.isEmpty()) {
+                Map<String, Integer> counts = loadDocumentCountsByCategory(conn);
+                result.replaceAll(kb -> withDocumentCount(kb, counts));
             }
         }
         return result;
@@ -563,27 +574,58 @@ public class Db2Store {
     public Optional<KnowledgeBaseRecord> getKnowledgeBase(String id) throws SQLException {
         String sql = """
             SELECT kb.ID, kb.SLUG, kb.NAME, kb.DESCRIPTION, kb.STORED_CATEGORY, kb.ICON,
-                   kb.IS_SEEDED, kb.IS_SHARED, kb.CREATED_BY, kb.CREATED_AT,
-                   COALESCE(doc_counts.doc_count, 0) AS DOCUMENT_COUNT
+                   kb.IS_SEEDED, kb.IS_SHARED, kb.CREATED_BY, kb.CREATED_AT
             FROM KNOWLEDGE_BASES kb
-            LEFT JOIN (
-                SELECT JSON_VALUE(METADATA, '$.category' RETURNING VARCHAR(128)) AS category,
-                       COUNT(DISTINCT DOCUMENT_ID) AS doc_count
-                FROM DOCUMENT_CHUNKS
-                GROUP BY JSON_VALUE(METADATA, '$.category' RETURNING VARCHAR(128))
-            ) doc_counts ON kb.STORED_CATEGORY = doc_counts.category
             WHERE kb.ID = ?
             """;
-        try (Connection conn = ds.getConnection();
-             PreparedStatement ps = conn.prepareStatement(sql)) {
-            ps.setString(1, id);
-            try (ResultSet rs = ps.executeQuery()) {
-                if (rs.next()) {
-                    return Optional.of(mapKnowledgeBase(rs));
+        try (Connection conn = connection()) {
+            KnowledgeBaseRecord kb = null;
+            try (PreparedStatement ps = conn.prepareStatement(sql)) {
+                ps.setString(1, id);
+                try (ResultSet rs = ps.executeQuery()) {
+                    if (rs.next()) {
+                        kb = mapKnowledgeBase(rs);
+                    }
                 }
             }
+            if (kb == null) {
+                return Optional.empty();
+            }
+            return Optional.of(withDocumentCount(kb, loadDocumentCountsByCategory(conn)));
         }
-        return Optional.empty();
+    }
+
+    /**
+     * Counts distinct documents per stored category. A failure here (for example while
+     * DOCUMENT_CHUNKS does not exist yet) must not hide the knowledge bases, so it yields no counts.
+     */
+    private Map<String, Integer> loadDocumentCountsByCategory(Connection conn) {
+        String sql = """
+            SELECT JSON_VALUE(METADATA, '$.category' RETURNING VARCHAR(128)) AS CATEGORY,
+                   COUNT(DISTINCT DOCUMENT_ID) AS DOC_COUNT
+            FROM DOCUMENT_CHUNKS
+            GROUP BY JSON_VALUE(METADATA, '$.category' RETURNING VARCHAR(128))
+            """;
+        Map<String, Integer> counts = new HashMap<>();
+        try (PreparedStatement ps = conn.prepareStatement(sql);
+             ResultSet rs = ps.executeQuery()) {
+            while (rs.next()) {
+                String category = rs.getString("CATEGORY");
+                if (category != null) {
+                    counts.put(category, rs.getInt("DOC_COUNT"));
+                }
+            }
+        } catch (SQLException e) {
+            LOG.log(Level.WARNING, "Could not count documents per knowledge base; reporting 0: " + e.getMessage());
+            counts.clear();
+        }
+        return counts;
+    }
+
+    private static KnowledgeBaseRecord withDocumentCount(KnowledgeBaseRecord kb, Map<String, Integer> counts) {
+        return new KnowledgeBaseRecord(kb.id(), kb.slug(), kb.name(), kb.description(), kb.storedCategory(),
+                kb.icon(), kb.isSeeded(), kb.isShared(), kb.createdBy(), kb.createdAt(),
+                counts.getOrDefault(kb.storedCategory(), 0));
     }
 
     /**
@@ -595,7 +637,7 @@ public class Db2Store {
             INSERT INTO KNOWLEDGE_BASES (ID, SLUG, NAME, DESCRIPTION, STORED_CATEGORY, ICON, IS_SEEDED, IS_SHARED, CREATED_BY)
             VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)
             """;
-        try (Connection conn = ds.getConnection();
+        try (Connection conn = connection();
              PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, truncate(kb.id(), 64));
             ps.setString(2, truncate(kb.slug(), 64));
@@ -623,7 +665,7 @@ public class Db2Store {
 
         // 1. Collect all document IDs associated with this knowledge base
         Set<String> docIds = new HashSet<>();
-        try (Connection conn = ds.getConnection()) {
+        try (Connection conn = connection()) {
             // Find in DOC_CUSTOM
             String customSql = "SELECT DOCUMENT_ID FROM DOC_CUSTOM WHERE KNOWLEDGE_BASE_ID = ?";
             try (PreparedStatement ps = conn.prepareStatement(customSql)) {
@@ -658,7 +700,7 @@ public class Db2Store {
 
         // 3. Delete knowledge base record
         String sql = "DELETE FROM KNOWLEDGE_BASES WHERE ID = ? AND IS_SEEDED = 0";
-        try (Connection conn = ds.getConnection();
+        try (Connection conn = connection();
              PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, id);
             return ps.executeUpdate();
@@ -686,7 +728,7 @@ public class Db2Store {
                 INSERT (DOCUMENT_ID, FILENAME, MIME_TYPE, FILE_SIZE, CONTENT, CREATED_AT)
                 VALUES (src.DOCUMENT_ID, src.FILENAME, src.MIME_TYPE, src.FILE_SIZE, src.CONTENT, CURRENT TIMESTAMP)
             """;
-        try (Connection conn = ds.getConnection();
+        try (Connection conn = connection();
              PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, documentId);
             ps.setString(2, filename != null ? filename : "document");
@@ -702,7 +744,7 @@ public class Db2Store {
      */
     public Optional<DocumentFile> getDocumentFile(String documentId) throws SQLException {
         String sql = "SELECT DOCUMENT_ID, FILENAME, MIME_TYPE, FILE_SIZE, CONTENT FROM DOCUMENT_FILES WHERE DOCUMENT_ID = ?";
-        try (Connection conn = ds.getConnection();
+        try (Connection conn = connection();
              PreparedStatement stmt = conn.prepareStatement(sql)) {
             stmt.setString(1, documentId);
             try (ResultSet rs = stmt.executeQuery()) {
@@ -730,7 +772,7 @@ public class Db2Store {
                 "DOCUMENT_FILES", "DOC_GENERIC", "DOC_BUILDING_INSPECTION", "DOC_DOCTOR_VISIT",
                 "DOC_PROJECT_UPDATE", "DOC_SOCIAL_SERVICES_VISIT", "DOC_TRAFFIC_INCIDENT", "DOC_CUSTOM"
         };
-        try (Connection conn = ds.getConnection()) {
+        try (Connection conn = connection()) {
             for (String tbl : parentTables) {
                 try (PreparedStatement ps = conn.prepareStatement("DELETE FROM " + tbl + " WHERE DOCUMENT_ID = ?")) {
                     ps.setString(1, documentId);
@@ -775,7 +817,7 @@ public class Db2Store {
                 ORIGINAL_FILE, MARKDOWN, LANGUAGE, CHUNK_COUNT, EMBEDDING_MODEL, EMBEDDING_DIM
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """;
-        try (Connection conn = ds.getConnection()) {
+        try (Connection conn = connection()) {
             boolean autoCommit = conn.getAutoCommit();
             conn.setAutoCommit(false);
             try {
@@ -817,7 +859,7 @@ public class Db2Store {
      */
     public void replaceExploreChunks(String documentId, String embeddingModel,
                                      List<ExploreChunkRecord> chunks) throws SQLException {
-        try (Connection conn = ds.getConnection()) {
+        try (Connection conn = connection()) {
             boolean autoCommit = conn.getAutoCommit();
             conn.setAutoCommit(false);
             try {
@@ -892,7 +934,7 @@ public class Db2Store {
     public Optional<ExploreDocument> findExploreDocumentByHash(String owner, String contentHash) throws SQLException {
         String sql = "SELECT " + EXPLORE_DOC_COLUMNS
                 + " FROM EXPLORE_DOCUMENTS WHERE OWNER = ? AND CONTENT_HASH = ?";
-        try (Connection conn = ds.getConnection();
+        try (Connection conn = connection();
              PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, owner);
             ps.setString(2, contentHash);
@@ -906,7 +948,7 @@ public class Db2Store {
     public List<ExploreDocument> listExploreDocuments(String owner, int limit) throws SQLException {
         String sql = "SELECT " + EXPLORE_DOC_COLUMNS
                 + " FROM EXPLORE_DOCUMENTS WHERE OWNER = ? ORDER BY LAST_OPENED_AT DESC FETCH FIRST ? ROWS ONLY";
-        try (Connection conn = ds.getConnection();
+        try (Connection conn = connection();
              PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, owner);
             ps.setInt(2, limit);
@@ -923,7 +965,7 @@ public class Db2Store {
     /** Loads document metadata (no BLOB, no markdown). Owner checks are the caller's job. */
     public Optional<ExploreDocument> getExploreDocument(String documentId) throws SQLException {
         String sql = "SELECT " + EXPLORE_DOC_COLUMNS + " FROM EXPLORE_DOCUMENTS WHERE DOCUMENT_ID = ?";
-        try (Connection conn = ds.getConnection();
+        try (Connection conn = connection();
              PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, documentId);
             try (ResultSet rs = ps.executeQuery()) {
@@ -934,7 +976,7 @@ public class Db2Store {
 
     /** Loads the stored markdown of a document. */
     public Optional<String> getExploreMarkdown(String documentId) throws SQLException {
-        try (Connection conn = ds.getConnection();
+        try (Connection conn = connection();
              PreparedStatement ps = conn.prepareStatement(
                      "SELECT MARKDOWN FROM EXPLORE_DOCUMENTS WHERE DOCUMENT_ID = ?")) {
             ps.setString(1, documentId);
@@ -946,7 +988,7 @@ public class Db2Store {
 
     /** Loads the original uploaded file (reuses {@link DocumentFile}). */
     public Optional<DocumentFile> getExploreOriginalFile(String documentId) throws SQLException {
-        try (Connection conn = ds.getConnection();
+        try (Connection conn = connection();
              PreparedStatement ps = conn.prepareStatement(
                      "SELECT DOCUMENT_ID, FILENAME, MIME_TYPE, FILE_SIZE, ORIGINAL_FILE "
                      + "FROM EXPLORE_DOCUMENTS WHERE DOCUMENT_ID = ?")) {
@@ -964,7 +1006,7 @@ public class Db2Store {
 
     /** Sets LAST_OPENED_AT to now. */
     public void touchExploreDocument(String documentId) throws SQLException {
-        try (Connection conn = ds.getConnection();
+        try (Connection conn = connection();
              PreparedStatement ps = conn.prepareStatement(
                      "UPDATE EXPLORE_DOCUMENTS SET LAST_OPENED_AT = CURRENT TIMESTAMP WHERE DOCUMENT_ID = ?")) {
             ps.setString(1, documentId);
@@ -990,7 +1032,7 @@ public class Db2Store {
                 + "VECTOR_DISTANCE(EMBEDDING, ?, COSINE) AS SCORE "
                 + "FROM EXPLORE_CHUNKS WHERE DOCUMENT_ID = ? "
                 + "ORDER BY SCORE ASC FETCH FIRST ? ROWS ONLY";
-        try (Connection conn = ds.getConnection();
+        try (Connection conn = connection();
              PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, formatVectorJson(embedding));
             ps.setString(2, documentId);
@@ -1016,7 +1058,7 @@ public class Db2Store {
      * @return true if the document row existed
      */
     public boolean deleteExploreDocument(String documentId) throws SQLException {
-        try (Connection conn = ds.getConnection()) {
+        try (Connection conn = connection()) {
             boolean autoCommit = conn.getAutoCommit();
             conn.setAutoCommit(false);
             try {
@@ -1126,7 +1168,7 @@ public class Db2Store {
             """;
 
         List<DocumentSummary> results = new ArrayList<>();
-        try (Connection conn = ds.getConnection();
+        try (Connection conn = connection();
              PreparedStatement stmt = conn.prepareStatement(sql)) {
             if (hasCategory) {
                 stmt.setString(1, category);
@@ -1198,7 +1240,7 @@ public class Db2Store {
             "ORDER BY doc.created_at DESC";
 
         List<DocumentSummary> results = new ArrayList<>();
-        try (Connection conn = ds.getConnection();
+        try (Connection conn = connection();
              PreparedStatement stmt = conn.prepareStatement(sql)) {
             stmt.setString(1, category);
             try (ResultSet rs = stmt.executeQuery()) {
@@ -1259,7 +1301,7 @@ public class Db2Store {
             """;
 
         List<DocumentSummary> files = new ArrayList<>();
-        try (Connection conn = ds.getConnection();
+        try (Connection conn = connection();
              PreparedStatement ps = conn.prepareStatement(fileSql)) {
             ps.setString(1, filename);
             try (ResultSet rs = ps.executeQuery()) {
@@ -1307,7 +1349,7 @@ public class Db2Store {
                 GROUP BY JSON_VALUE(METADATA, '$.category' RETURNING VARCHAR(128))
                 """;
 
-            try (Connection conn = ds.getConnection();
+            try (Connection conn = connection();
                  PreparedStatement ps = conn.prepareStatement(chunkSql)) {
                 ps.setString(1, docId);
                 try (ResultSet rs = ps.executeQuery()) {
@@ -1328,7 +1370,7 @@ public class Db2Store {
             // If category wasn't found in DOCUMENT_CHUNKS, check VIEW_ALL_DOCUMENTS
             if (category.isBlank()) {
                 String viewSql = "SELECT DOC_TYPE, CREATED_AT FROM VIEW_ALL_DOCUMENTS WHERE DOCUMENT_ID = ?";
-                try (Connection conn = ds.getConnection();
+                try (Connection conn = connection();
                      PreparedStatement ps = conn.prepareStatement(viewSql)) {
                     ps.setString(1, docId);
                     try (ResultSet rs = ps.executeQuery()) {
@@ -1466,7 +1508,7 @@ public class Db2Store {
         String mapCategory = builtIn ? category : "custom";
 
         Map<String, Map<String, Object>> results = new HashMap<>();
-        try (Connection conn = ds.getConnection();
+        try (Connection conn = connection();
              PreparedStatement ps = conn.prepareStatement(sql)) {
             if (!builtIn) {
                 ps.setString(1, category);
@@ -1608,7 +1650,7 @@ public class Db2Store {
         String sql = "SELECT ID, CONTENT, METADATA, CREATED_AT FROM DOCUMENT_CHUNKS WHERE DOCUMENT_ID = ? ORDER BY CREATED_AT ASC";
         List<ChunkSummary> results = new ArrayList<>();
 
-        try (Connection conn = ds.getConnection();
+        try (Connection conn = connection();
              PreparedStatement stmt = conn.prepareStatement(sql)) {
             stmt.setString(1, documentId);
             try (ResultSet rs = stmt.executeQuery()) {
@@ -1670,7 +1712,7 @@ public class Db2Store {
      */
     public Optional<ChunkDetail> getChunk(String documentId, String chunkId) throws SQLException {
         String sql = "SELECT ID, DOCUMENT_ID, CONTENT, METADATA, CREATED_AT FROM DOCUMENT_CHUNKS WHERE DOCUMENT_ID = ? AND ID = ?";
-        try (Connection conn = ds.getConnection();
+        try (Connection conn = connection();
              PreparedStatement stmt = conn.prepareStatement(sql)) {
             stmt.setString(1, documentId);
             stmt.setString(2, chunkId);
@@ -1768,7 +1810,7 @@ public class Db2Store {
                 + "ORDER BY SCORE ASC "
                 + "FETCH FIRST ? ROWS ONLY";
 
-        try (Connection conn = ds.getConnection();
+        try (Connection conn = connection();
              PreparedStatement ps = conn.prepareStatement(sql)) {
 
             int paramIndex = 1;
@@ -1836,7 +1878,7 @@ public class Db2Store {
         double[] queryVec = queryEmbedding.stream().mapToDouble(Double::doubleValue).toArray();
 
         List<SearchResultItem> candidates = new ArrayList<>();
-        try (Connection conn = ds.getConnection();
+        try (Connection conn = connection();
              PreparedStatement ps = conn.prepareStatement(sql)) {
             int paramIndex = 1;
             if (hasCategory)   { ps.setString(paramIndex++, category); }
@@ -1908,7 +1950,7 @@ public class Db2Store {
         String sql = tableSql + " WHERE DOCUMENT_ID IN (" + placeholders + ")";
 
         Map<String, Map<String, Object>> typedByDocId = new HashMap<>();
-        try (Connection conn = ds.getConnection();
+        try (Connection conn = connection();
              PreparedStatement ps = conn.prepareStatement(sql)) {
             for (int i = 0; i < docIds.size(); i++) {
                 ps.setString(i + 1, docIds.get(i));
@@ -2033,7 +2075,7 @@ public class Db2Store {
         }
         sql.append(" FETCH FIRST ? ROWS ONLY");
 
-        try (Connection conn = ds.getConnection();
+        try (Connection conn = connection();
              PreparedStatement ps = conn.prepareStatement(sql.toString())) {
 
             int paramIndex = 1;
@@ -2125,7 +2167,7 @@ public class Db2Store {
         int chunkCount = 0;
         String createdAt = null;
 
-        try (Connection conn = ds.getConnection();
+        try (Connection conn = connection();
              PreparedStatement ps = conn.prepareStatement(chunkSql)) {
             ps.setString(1, documentId);
             try (ResultSet rs = ps.executeQuery()) {
@@ -2148,7 +2190,7 @@ public class Db2Store {
         String filenameFallback = filename;
 
         String fileSql = "SELECT FILENAME, MIME_TYPE, FILE_SIZE, CREATED_AT FROM DOCUMENT_FILES WHERE DOCUMENT_ID = ?";
-        try (Connection conn = ds.getConnection();
+        try (Connection conn = connection();
              PreparedStatement ps = conn.prepareStatement(fileSql)) {
             ps.setString(1, documentId);
             try (ResultSet rs = ps.executeQuery()) {
@@ -2213,7 +2255,7 @@ public class Db2Store {
 
         if (sql == null) {
             // Custom knowledge bases store their category as the KB's stored category; look in DOC_CUSTOM first.
-            try (Connection conn = ds.getConnection();
+            try (Connection conn = connection();
                  PreparedStatement ps = conn.prepareStatement(CUSTOM_BY_DOCUMENT_ID_SQL)) {
                 ps.setString(1, documentId);
                 try (ResultSet rs = ps.executeQuery()) {
@@ -2224,7 +2266,7 @@ public class Db2Store {
             }
             // Check DOC_GENERIC if not in typed categories
             String genericSql = "SELECT DOCUMENT_ID, DOCUMENT_NAME, CATEGORY, METADATA, CREATED_AT FROM DOC_GENERIC WHERE DOCUMENT_ID = ?";
-            try (Connection conn = ds.getConnection();
+            try (Connection conn = connection();
                  PreparedStatement ps = conn.prepareStatement(genericSql)) {
                 ps.setString(1, documentId);
                 try (ResultSet rs = ps.executeQuery()) {
@@ -2244,7 +2286,7 @@ public class Db2Store {
             return Collections.emptyMap();
         }
 
-        try (Connection conn = ds.getConnection();
+        try (Connection conn = connection();
              PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, documentId);
             try (ResultSet rs = ps.executeQuery()) {
@@ -2288,7 +2330,7 @@ public class Db2Store {
                 DURATION_SECONDS, LANGUAGE, ORIGINAL_FILE, TEXT, SRT, VTT, RAW_JSON, MODEL
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """;
-        try (Connection conn = ds.getConnection();
+        try (Connection conn = connection();
              PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, transcriptId);
             ps.setString(2, truncate(owner, 128));
@@ -2320,7 +2362,7 @@ public class Db2Store {
     public Optional<TranscriptRecord> findTranscriptByHash(String owner, String contentHash) throws SQLException {
         String sql = "SELECT " + TRANSCRIPT_FULL_COLUMNS
                 + " FROM EXPLORE_TRANSCRIPTS WHERE OWNER = ? AND CONTENT_HASH = ?";
-        try (Connection conn = ds.getConnection();
+        try (Connection conn = connection();
              PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, owner);
             ps.setString(2, contentHash);
@@ -2333,7 +2375,7 @@ public class Db2Store {
     public List<TranscriptRecord> listTranscripts(String owner, int limit) throws SQLException {
         String sql = "SELECT " + TRANSCRIPT_SUMMARY_COLUMNS
                 + " FROM EXPLORE_TRANSCRIPTS WHERE OWNER = ? ORDER BY LAST_OPENED_AT DESC FETCH FIRST ? ROWS ONLY";
-        try (Connection conn = ds.getConnection();
+        try (Connection conn = connection();
              PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, owner);
             ps.setInt(2, limit);
@@ -2349,7 +2391,7 @@ public class Db2Store {
 
     public Optional<TranscriptRecord> getTranscript(String transcriptId) throws SQLException {
         String sql = "SELECT " + TRANSCRIPT_FULL_COLUMNS + " FROM EXPLORE_TRANSCRIPTS WHERE TRANSCRIPT_ID = ?";
-        try (Connection conn = ds.getConnection();
+        try (Connection conn = connection();
              PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, transcriptId);
             try (ResultSet rs = ps.executeQuery()) {
@@ -2359,7 +2401,7 @@ public class Db2Store {
     }
 
     public Optional<DocumentFile> getTranscriptMediaFile(String transcriptId) throws SQLException {
-        try (Connection conn = ds.getConnection();
+        try (Connection conn = connection();
              PreparedStatement ps = conn.prepareStatement(
                      "SELECT TRANSCRIPT_ID, FILENAME, MIME_TYPE, FILE_SIZE, ORIGINAL_FILE "
                      + "FROM EXPLORE_TRANSCRIPTS WHERE TRANSCRIPT_ID = ? AND ORIGINAL_FILE IS NOT NULL")) {
@@ -2379,7 +2421,7 @@ public class Db2Store {
     }
 
     public void touchTranscript(String transcriptId) throws SQLException {
-        try (Connection conn = ds.getConnection();
+        try (Connection conn = connection();
              PreparedStatement ps = conn.prepareStatement(
                      "UPDATE EXPLORE_TRANSCRIPTS SET LAST_OPENED_AT = CURRENT TIMESTAMP WHERE TRANSCRIPT_ID = ?")) {
             ps.setString(1, transcriptId);
@@ -2388,7 +2430,7 @@ public class Db2Store {
     }
 
     public boolean deleteTranscript(String transcriptId) throws SQLException {
-        try (Connection conn = ds.getConnection()) {
+        try (Connection conn = connection()) {
             try (PreparedStatement ps = conn.prepareStatement(
                     "DELETE FROM EXPLORE_TRANSCRIPT_TRANSLATIONS WHERE TRANSCRIPT_ID = ?")) {
                 ps.setString(1, transcriptId);
@@ -2409,7 +2451,7 @@ public class Db2Store {
             String format,
             String content) throws SQLException {
 
-        try (Connection conn = ds.getConnection()) {
+        try (Connection conn = connection()) {
             String checkSql = "SELECT TRANSLATION_ID FROM EXPLORE_TRANSCRIPT_TRANSLATIONS WHERE TRANSCRIPT_ID = ? AND TARGET_LANGUAGE = ? AND FORMAT = ?";
             try (PreparedStatement checkStmt = conn.prepareStatement(checkSql)) {
                 checkStmt.setString(1, transcriptId);
@@ -2455,7 +2497,7 @@ public class Db2Store {
             WHERE TRANSCRIPT_ID = ? AND OWNER = ?
             ORDER BY CREATED_AT ASC
             """;
-        try (Connection conn = ds.getConnection();
+        try (Connection conn = connection();
              PreparedStatement stmt = conn.prepareStatement(sql)) {
             stmt.setString(1, transcriptId);
             stmt.setString(2, owner);
@@ -2476,7 +2518,7 @@ public class Db2Store {
             FROM EXPLORE_TRANSCRIPT_TRANSLATIONS
             WHERE TRANSCRIPT_ID = ? AND OWNER = ? AND TARGET_LANGUAGE = ? AND FORMAT = ?
             """;
-        try (Connection conn = ds.getConnection();
+        try (Connection conn = connection();
              PreparedStatement stmt = conn.prepareStatement(sql)) {
             stmt.setString(1, transcriptId);
             stmt.setString(2, owner);

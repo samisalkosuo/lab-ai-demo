@@ -2,6 +2,7 @@ package lab.aidemo.ingestion.db;
 
 import lab.aidemo.ingestion.config.AppConfig;
 import jakarta.annotation.PostConstruct;
+import jakarta.annotation.PreDestroy;
 import jakarta.annotation.Resource;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.context.Initialized;
@@ -14,16 +15,30 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
 /**
  * Initializes the Db2 database schema (table, index, stored procedure) on startup if absent.
+ *
+ * <p>Db2 may not accept connections yet when this service starts (for example on a fresh
+ * OpenShift deployment). The schema is therefore tracked with a ready flag: until every step has
+ * succeeded, {@link #ensureSchema()} re-runs the (idempotent) initialization, both from a
+ * background retry task and on demand from {@link Db2Store}.
  */
 @ApplicationScoped
 public class SchemaInit {
 
     private static final Logger LOG = Logger.getLogger(SchemaInit.class.getName());
+
+    /** Minimum time between two on-demand initialization attempts. */
+    private static final long ATTEMPT_THROTTLE_MS = 5_000;
+
+    /** Interval of the background retry task. */
+    private static final long RETRY_INTERVAL_SECONDS = 10;
 
     @Resource(lookup = "jdbc/ingestion")
     private DataSource ds;
@@ -31,8 +46,18 @@ public class SchemaInit {
     @Inject
     private AppConfig config;
 
+    private volatile boolean schemaReady;
+    private volatile long lastAttemptMillis;
+    private ScheduledExecutorService retryExecutor;
+
     private int getEmbeddingDimension() {
         return (config != null) ? config.getEmbeddingDimension() : 4096;
+    }
+
+    /** One schema step that needs a connection. */
+    @FunctionalInterface
+    private interface Step {
+        void run(Connection conn) throws SQLException;
     }
 
     /**
@@ -40,6 +65,9 @@ public class SchemaInit {
      */
     public void init(@Observes @Initialized(ApplicationScoped.class) Object init) {
         initSchema();
+        if (!schemaReady) {
+            startBackgroundRetry();
+        }
     }
 
     @PostConstruct
@@ -47,7 +75,65 @@ public class SchemaInit {
         // Fallback for eager container startup
     }
 
+    @PreDestroy
+    public synchronized void shutdown() {
+        if (retryExecutor != null) {
+            retryExecutor.shutdownNow();
+            retryExecutor = null;
+        }
+    }
+
+    /**
+     * Makes sure the schema is initialized. Cheap when the schema is ready. Otherwise re-runs
+     * the initialization, at most once per {@link #ATTEMPT_THROTTLE_MS}. Never throws.
+     */
+    public void ensureSchema() {
+        if (schemaReady) {
+            return;
+        }
+        synchronized (this) {
+            if (schemaReady || System.currentTimeMillis() - lastAttemptMillis < ATTEMPT_THROTTLE_MS) {
+                return;
+            }
+            try {
+                initSchema();
+            } catch (RuntimeException e) {
+                LOG.log(Level.WARNING, "Db2 schema initialization failed unexpectedly: " + e.getMessage(), e);
+            }
+        }
+    }
+
+    private synchronized void startBackgroundRetry() {
+        if (retryExecutor != null) {
+            return;
+        }
+        LOG.warning("Db2 schema is not ready; retrying every " + RETRY_INTERVAL_SECONDS + "s in the background.");
+        retryExecutor = Executors.newSingleThreadScheduledExecutor(r -> {
+            Thread t = new Thread(r, "db2-schema-retry");
+            t.setDaemon(true);
+            return t;
+        });
+        retryExecutor.scheduleWithFixedDelay(() -> {
+            try {
+                ensureSchema();
+                if (schemaReady) {
+                    stopBackgroundRetry();
+                }
+            } catch (RuntimeException e) {
+                LOG.log(Level.WARNING, "Db2 schema retry failed: " + e.getMessage(), e);
+            }
+        }, RETRY_INTERVAL_SECONDS, RETRY_INTERVAL_SECONDS, TimeUnit.SECONDS);
+    }
+
+    private synchronized void stopBackgroundRetry() {
+        if (retryExecutor != null) {
+            retryExecutor.shutdown();
+            retryExecutor = null;
+        }
+    }
+
     public synchronized void initSchema() {
+        lastAttemptMillis = System.currentTimeMillis();
         LOG.info("Checking and initializing Db2 schema...");
         if (ds == null) {
             LOG.warning("DataSource jdbc/ingestion is not available. Skipping schema init.");
@@ -55,27 +141,52 @@ public class SchemaInit {
         }
 
         try (Connection conn = ds.getConnection()) {
-            ensureTable(conn);
-            ensureIndex(conn);
-            ensureCategoryFilenameColumns(conn);
-            ensureCategoryIndex(conn);
-            ensureProcedure(conn);
-            ensureDocumentFilesTable(conn);
-            ensureGenericTable(conn);
-            ensureBuildingInspectionTable(conn);
-            ensureDoctorVisitTable(conn);
-            ensureProjectUpdateTable(conn);
-            ensureSocialServicesVisitTable(conn);
-            ensureTrafficIncidentTable(conn);
-            ensureDocCustomTable(conn);
-            ensureAllDocumentsView(conn);
-            ensureKnowledgeBasesTable(conn);
-            seedKnowledgeBases(conn);
-            ensureExploreTables(conn);
-            ensureTranscriptTables(conn);
-            LOG.info("Db2 schema initialization complete.");
+            // Knowledge bases first: they depend on no other table, and the built-in ones must
+            // exist even if an unrelated step below fails.
+            boolean ok = runStep(conn, "ensureKnowledgeBasesTable", this::ensureKnowledgeBasesTable)
+                    && runStep(conn, "seedKnowledgeBases", this::seedKnowledgeBases);
+
+            // DOCUMENT_CHUNKS and what depends on it (short-circuits on the first failure).
+            boolean chunksOk = runStep(conn, "ensureTable", this::ensureTable)
+                    && runStep(conn, "ensureIndex", this::ensureIndex)
+                    && runStep(conn, "ensureCategoryFilenameColumns", this::ensureCategoryFilenameColumns)
+                    && runStep(conn, "ensureCategoryIndex", this::ensureCategoryIndex)
+                    && runStep(conn, "ensureProcedure", this::ensureProcedure);
+
+            // Independent document tables: one failure must not skip the others (& does not short-circuit).
+            boolean docTablesOk = runStep(conn, "ensureDocumentFilesTable", this::ensureDocumentFilesTable);
+            docTablesOk &= runStep(conn, "ensureGenericTable", this::ensureGenericTable);
+            docTablesOk &= runStep(conn, "ensureBuildingInspectionTable", this::ensureBuildingInspectionTable);
+            docTablesOk &= runStep(conn, "ensureDoctorVisitTable", this::ensureDoctorVisitTable);
+            docTablesOk &= runStep(conn, "ensureProjectUpdateTable", this::ensureProjectUpdateTable);
+            docTablesOk &= runStep(conn, "ensureSocialServicesVisitTable", this::ensureSocialServicesVisitTable);
+            docTablesOk &= runStep(conn, "ensureTrafficIncidentTable", this::ensureTrafficIncidentTable);
+            docTablesOk &= runStep(conn, "ensureDocCustomTable", this::ensureDocCustomTable);
+
+            // The view reads from the DOC_* tables.
+            boolean viewOk = docTablesOk && runStep(conn, "ensureAllDocumentsView", this::ensureAllDocumentsView);
+
+            boolean exploreOk = runStep(conn, "ensureExploreTables", this::ensureExploreTables);
+            boolean transcriptsOk = runStep(conn, "ensureTranscriptTables", this::ensureTranscriptTables);
+
+            schemaReady = ok && chunksOk && docTablesOk && viewOk && exploreOk && transcriptsOk;
+            if (schemaReady) {
+                LOG.info("Db2 schema initialization complete.");
+            } else {
+                LOG.warning("Db2 schema initialization incomplete; it will be retried.");
+            }
         } catch (SQLException e) {
-            LOG.log(Level.WARNING, "Failed to initialize Db2 schema (DB might not be reachable yet): " + e.getMessage(), e);
+            LOG.warning("Failed to initialize Db2 schema (DB might not be reachable yet): " + e.getMessage());
+        }
+    }
+
+    private boolean runStep(Connection conn, String name, Step step) {
+        try {
+            step.run(conn);
+            return true;
+        } catch (SQLException e) {
+            LOG.log(Level.WARNING, "Db2 schema step " + name + " failed: " + e.getMessage(), e);
+            return false;
         }
     }
 
