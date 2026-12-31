@@ -112,11 +112,11 @@ Credentials provider that binds to the **OpenLDAP** container (`openldap-demo`, 
 | `cn=admins,ou=groups,dc=sirius,dc=com` | `writer` | Full access — read + document and knowledge base ingest/create/delete |
 | `cn=users,ou=groups,dc=sirius,dc=com` | `reader` | Read-only — browse, search, chat |
 
-Default demo accounts (from `config.ini`):
+Default demo accounts (from `config.ini.sample`, `[DEFAULT]` section):
 
 | Username | Password | Role |
 |---|---|---|
-| `admin` | `STRONGpassw0rd` | writer |
+| `admin` | `passw0rd` | writer |
 | `user1` | `passw0rd` | reader |
 
 ### Local development

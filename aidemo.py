@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-aidemo.py — AI Demo container management CLI
+aidemo.py â€” AI Demo container management CLI
 
 Commands:
   start      <container> [...]|all  Start one or more containers
@@ -90,7 +90,7 @@ def load_config() -> dict:
         if name == OPENSHIFT_SECTION:
             continue  # cluster settings, not a container
         sec = cp[name]
-        # Collect ENV_ prefixed keys → list of "VAR=value" strings
+        # Collect ENV_ prefixed keys â†’ list of "VAR=value" strings
         env_vars = []
         for key, val in sec.items():
             if key.upper().startswith("ENV_"):
@@ -654,15 +654,18 @@ def check_oc():
         sys.exit(1)
 
 
-def load_openshift_settings() -> dict:
-    """Read the optional [openshift] section of config.ini (defaults apply when absent)."""
+def load_openshift_settings(namespace: str | None = None) -> dict:
+    """Read the optional [openshift] section of config.ini (defaults apply when absent).
+
+    A namespace given on the command line overrides [openshift] NAMESPACE.
+    """
     cp = read_ini()
 
     def get(key: str, default: str) -> str:
         return cp.get(OPENSHIFT_SECTION, key, fallback=default).strip() or default
 
     return {
-        "namespace": get("namespace", "aidemo"),
+        "namespace": namespace or get("namespace", "aidemo"),
         "storage_class": cp.get(OPENSHIFT_SECTION, "storage_class", fallback="").strip(),
         "route_host": cp.get(OPENSHIFT_SECTION, "route_host", fallback="").strip(),
         "get": get,
@@ -795,10 +798,10 @@ def render_workload(name: str, spec: dict, ns: str, image: str, env_vars: list) 
     })
 
 
-def cmd_ocp_install(config: dict, skip_build: bool):
+def cmd_ocp_install(config: dict, skip_build: bool, namespace: str | None = None):
     """Install the whole application to OpenShift (declarative; safe to re-run)."""
     check_oc()
-    settings = load_openshift_settings()
+    settings = load_openshift_settings(namespace)
     ns = settings["namespace"]
     names = [n for n in START_ORDER if n in config]
     print(f"[ocp-install] Namespace: {ns}")
@@ -888,10 +891,10 @@ def cmd_ocp_install(config: dict, skip_build: bool):
         print(f"[ocp-install] UI: {auth_url}")
 
 
-def cmd_ocp_status(config: dict):
+def cmd_ocp_status(config: dict, namespace: str | None = None):
     """Show the UI URL and the state of services, pods and volumes in the OpenShift namespace."""
     check_oc()
-    ns = load_openshift_settings()["namespace"]
+    ns = load_openshift_settings(namespace)["namespace"]
 
     if oc_get(["namespace", ns, "-o", "name"]) is None:
         print(f"Namespace '{ns}' does not exist. Run 'aidemo.py ocp-install' to install.")
@@ -938,10 +941,10 @@ def cmd_ocp_status(config: dict):
         print()
 
 
-def cmd_ocp_uninstall(config: dict, assume_yes: bool):
+def cmd_ocp_uninstall(config: dict, assume_yes: bool, namespace: str | None = None):
     """Delete the whole namespace (all resources, PVCs and data) and the SCC bindings."""
     check_oc()
-    ns = load_openshift_settings()["namespace"]
+    ns = load_openshift_settings(namespace)["namespace"]
 
     if oc_get(["namespace", ns, "-o", "name"]) is None:
         print(f"[ocp-uninstall] Namespace '{ns}' does not exist. Nothing to do.")
@@ -1049,6 +1052,8 @@ def parse_args():
         help="Drop all Db2 tables and recreate schema via running ingestion container (WARNING: irreversible)",
     )
 
+    ns_help = "OpenShift namespace (overrides [openshift] NAMESPACE in config.ini; default: aidemo)"
+
     # ocp-install
     p_ocp_install = sub.add_parser(
         "ocp-install",
@@ -1059,9 +1064,11 @@ def parse_args():
         action="store_true",
         help="Do not rebuild the ui and ingestion images; reuse the images already in the cluster",
     )
+    p_ocp_install.add_argument("-n", "--namespace", help=ns_help)
 
     # ocp-status
-    sub.add_parser("ocp-status", help="Show the OpenShift installation: UI URL, services, pods, volumes")
+    p_ocp_status = sub.add_parser("ocp-status", help="Show the OpenShift installation: UI URL, services, pods, volumes")
+    p_ocp_status.add_argument("-n", "--namespace", help=ns_help)
 
     # ocp-uninstall
     p_ocp_uninstall = sub.add_parser(
@@ -1069,6 +1076,7 @@ def parse_args():
         help="Delete the OpenShift namespace with all resources, volumes and data (WARNING: irreversible)",
     )
     p_ocp_uninstall.add_argument("--yes", action="store_true", help="Do not ask for confirmation")
+    p_ocp_uninstall.add_argument("-n", "--namespace", help=ns_help)
 
     return parser.parse_args()
 
@@ -1149,13 +1157,13 @@ def main():
         cmd_db2_reset(config)
 
     elif args.command == "ocp-install":
-        cmd_ocp_install(config, args.skip_build)
+        cmd_ocp_install(config, args.skip_build, args.namespace)
 
     elif args.command == "ocp-status":
-        cmd_ocp_status(config)
+        cmd_ocp_status(config, args.namespace)
 
     elif args.command == "ocp-uninstall":
-        cmd_ocp_uninstall(config, args.yes)
+        cmd_ocp_uninstall(config, args.yes, args.namespace)
 
 
 if __name__ == "__main__":

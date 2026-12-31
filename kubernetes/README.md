@@ -7,7 +7,10 @@ python aidemo.py ocp-install              # build images, apply everything, wait
 python aidemo.py ocp-status               # show the UI URL, services, pods and volumes
 python aidemo.py ocp-uninstall            # delete the namespace with all resources and data (asks y/N)
 python aidemo.py ocp-uninstall --yes      # same, without the question
+python aidemo.py ocp-install -n aidemo-test   # use another namespace (also for ocp-status and ocp-uninstall)
 ```
+
+A plain copy of `config.ini.sample` is enough to install: the demo passwords are in the `[DEFAULT]` section. Change them there for anything beyond a demo.
 
 ## Prerequisites
 
@@ -23,7 +26,7 @@ Code changes need a rebuild, which `ocp-install` does every time. To redeploy on
 
 ## What is created
 
-Everything goes into one namespace (`[openshift] NAMESPACE`, default `aidemo`).
+Everything goes into one namespace. It is taken from `-n`/`--namespace` if given, otherwise from `[openshift] NAMESPACE`, otherwise `aidemo`. The same application can be installed into several namespaces; give `-n` to `ocp-install`, `ocp-status` and `ocp-uninstall` each time. Leave `ROUTE_HOST` empty in that case, because a fixed host name can belong to only one Route.
 
 | Template | Created for |
 |---|---|
@@ -47,7 +50,7 @@ The `[openshift]` section of `config.ini` (all keys optional, see `config.ini.sa
 
 | Key | Default | Meaning |
 |---|---|---|
-| `NAMESPACE` | `aidemo` | Namespace to install into |
+| `NAMESPACE` | `aidemo` | Namespace to install into (overridden by `-n`/`--namespace`) |
 | `STORAGE_CLASS` | cluster default | Storage class of the PVCs |
 | `ROUTE_HOST` | generated | Host name of the UI Route |
 | `DEFAULT_STORAGE` | `10Gi` | PVC size when there is no `<SECTION>_STORAGE` |
@@ -63,4 +66,4 @@ The `[openshift]` section of `config.ini` (all keys optional, see `config.ini.sa
 - Db2 and Ollama can take several minutes to start. `ocp-install` waits up to 30 minutes per service. The `ingestion` pod may restart a few times until Db2 accepts connections.
 - Images from other registries are pulled by the cluster, so the cluster needs access to docker.io, quay.io and icr.io.
 - OpenShift runs containers with a random user ID unless an SCC says otherwise. Third-party images that need a fixed user may need extra settings.
-- The Ingestion API has no authentication, and the UI Route is public. Change all demo passwords in `config.ini` before installing.
+- The Ingestion API has no authentication, and the UI Route is public. The default passwords (`passw0rd`) are demo values. Change them in the `[DEFAULT]` section of `config.ini` before installing anywhere that others can reach.
